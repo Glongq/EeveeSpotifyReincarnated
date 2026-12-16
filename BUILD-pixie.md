@@ -95,32 +95,51 @@ python3 NativeDownloads/tools/build_eevee_9192.py /path/to/input.ipa --generic \
 Pass a freshly built UI library with `--eevee-dylib /path/to/EeveeSpotify.dylib`
 to replace the one in the input IPA; omit it to reuse the input's own library.
 
-## Route C — jailbreak DEB (rootless)
+## Route C — jailbreak DEB
 
-A rootless package cannot rewrite Spotify's executable on disk. Instead the Pixie
-companion ships next to `EeveeSpotify.dylib`, which loads it, and at launch it
-applies the **same four generic patches in memory** through `MSHookMemory`. Each
-site is found by the C port of the Python finders in
-`NativeDownloads/jailbreak/CodeShapePatches.h`. No profile, UUID or address.
+A jailbreak package cannot rewrite Spotify's executable on disk. Instead the Pixie
+companion (`SpotifyAudioProbe.dylib`) ships next to `EeveeSpotify.dylib`, which
+loads it, and at launch it applies the **same four generic patches in memory**
+through the Substrate-compatible `MSHookMemory`. Each site is found by the C port
+of the Python finders in `NativeDownloads/jailbreak/CodeShapePatches.h`, so no
+profile, UUID or address is needed.
+
+Needs Theos, GNU make and the usual Eevee build setup. Pick the scheme for your
+jailbreak:
 
 ```sh
 # rootless (Dopamine / ElleKit, arm64)
 THEOS=/path/to/theos PIXIE_JAILBREAK=1 THEOS_PACKAGE_SCHEME=rootless \
   gmake package FINALPACKAGE=1
 
-# roothide (arm64e)
+# roothide (arm64e; needs the libroothide SDK)
 THEOS=/path/to/theos PIXIE_JAILBREAK=1 THEOS_PACKAGE_SCHEME=roothide \
   gmake package FINALPACKAGE=1
 ```
 
-With `PIXIE_JAILBREAK=1` the Makefile runs `build_jailbreak.py` before linking
-(it generates the key-request window header from `key_request_shapes.json`),
-links `EeveeSpotify.dylib` against the companion, and copies the companion into
-`Library/MobileSubstrate/DynamicLibraries/`. The `.deb` lands in `packages/`.
+With `PIXIE_JAILBREAK=1`, the Makefile's `before-all` step runs
+`NativeDownloads/tools/build_jailbreak.py --scheme <scheme>`, which:
+
+- generates `KeyRequestShapes.h` from `tools/key_request_shapes.json` (the
+  key-request windows the in-memory finder uses);
+- builds the companion from the Pixie sources plus
+  `jailbreak/JailbreakSupport.m` (`-DSAP_JAILBREAK=1`, install name
+  `@loader_path/SpotifyAudioProbe.dylib`);
+- writes a `build.json` report (scheme, companion hash, source commit).
+
+The Makefile then links `EeveeSpotify.dylib` against the companion
+(`-needed_library`) and, at `internal-stage`, copies the companion into
+`Library/MobileSubstrate/DynamicLibraries/SpotifyAudioProbe.dylib` and the
+licences into `usr/share/doc/com.eevee.spotify/Pixie/`. The finished `.deb`
+lands in `packages/` (run each scheme separately and keep its output before
+building the next). Install it with your package manager (Sileo / Zebra) or
+`dpkg -i`.
 
 Each in-memory patch is one transaction: the original bytes are verified before
 any write, writes are read back, and a patch that does not verify is rolled back.
-A missing shape skips only that patch.
+A missing shape skips only that patch. The in-memory path has not yet been run on
+a jailbroken device; `test_jailbreak_shapes.py` only confirms the C finders match
+the Python patchers byte for byte.
 
 ## How each patch is located (the code shapes)
 

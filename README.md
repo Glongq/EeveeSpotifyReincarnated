@@ -78,7 +78,7 @@ Full commands, routes and the code-shape details are in **[BUILD-pixie.md](BUILD
 > [!NOTE]
 > **Pixie rides on top of EeveeSpotify, and this fork is pinned on purpose.** It will not be merged up to newer upstream EeveeSpotify. The build you get here is the EeveeSpotify / Spotify combination listed at the top.
 >
-> If you want a newer EeveeSpotify, update it yourself: merge the [upstream](https://github.com/SideloadLabs/EeveeSpotifyReincarnated) into your own fork and rebuild. Pixie attaches to Spotify by code shape, so it keeps working as long as the shapes still match that Spotify build — and if a newer Spotify moves the key-request window, add it to `NativeDownloads/tools/key_request_shapes.json` (see [BUILD-pixie.md](BUILD-pixie.md#supporting-a-new-spotify-version)). Beyond that, how a self-updated Eevee behaves is on you.
+> If you want a newer EeveeSpotify, update it yourself: merge the [upstream](https://github.com/SideloadLabs/EeveeSpotifyReincarnated) into your own fork and rebuild. Pixie attaches to Spotify by code shape, so it keeps working as long as the shapes still match that Spotify build — and if a newer Spotify moves the key-request window, add it to `NativeDownloads/tools/key_request_shapes.json` (see [BUILD-pixie.md](BUILD-pixie.md#supporting-a-new-spotify-version)).
 
 See also the [source provenance](NativeDownloads/provenance-pixie-v1.5.json) for source hashes, the [integration and file map](NativeDownloads/docs/INTEGRATION-MAP.md), [module ownership](NativeDownloads/README.md) and [data contracts](NativeDownloads/docs/CONTRACTS.md). Historical 9.1.92 / address-based builds are in [BUILD-pixie-v1.4.md](BUILD-pixie-v1.4.md) and Git history.
 
