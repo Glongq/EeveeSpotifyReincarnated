@@ -13,8 +13,10 @@ def sdk_path():
     return subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
 
 
-def build_companion(library, workdir):
-    """Compile, ad-hoc sign and validate the companion at `library`; return its bytes."""
+def build_companion(library, workdir, extra_sources=(), extra_flags=(), install_name="@rpath/SpotifyAudioProbe.dylib"):
+    """Compile, ad-hoc sign and validate the companion at `library`; return its bytes.
+
+    The jailbreak package adds its bootstrap sources and flags and loads the companion next to EeveeSpotify."""
     library, workdir, sdk = Path(library), Path(workdir), sdk_path()
     swift = build_native_share(workdir / "NativeShareBridge.o", sdk)
     command = ["xcrun", "clang", "-dynamiclib", "-arch", "arm64", "-target", "arm64-apple-ios15.0",
@@ -22,11 +24,12 @@ def build_companion(library, workdir):
                "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-nullability-completeness",
                "-Werror=implicit-function-declaration"]
     command += ["-I" + str(path) for path in include_directories()]
-    command += [str(path) for path in companion_sources()]
+    command += list(extra_flags)
+    command += [str(path) for path in companion_sources()] + [str(path) for path in extra_sources]
     command += ["-lm", "-lsqlite3", "-lz", *swift["link_args"]]
     for framework in FRAMEWORKS:
         command += ["-framework", framework]
-    command += ["-Wl,-install_name,@rpath/SpotifyAudioProbe.dylib", "-o", str(library)]
+    command += ["-Wl,-install_name," + install_name, "-o", str(library)]
     subprocess.run(command, check=True)
     subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", str(library)], check=True)
     subprocess.run(["codesign", "--verify", "--strict", str(library)], check=True)

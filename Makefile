@@ -23,6 +23,17 @@ EeveeSpotify_EXTRA_FRAMEWORKS = EeveeSwiftProtobuf
 EeveeSpotify_FRAMEWORKS = AudioToolbox
 EeveeSpotify_CFLAGS = -fobjc-arc -ISources/EeveeSpotifyC/include -Os
 
+# Jailbreak package with Pixie (rootless): the companion ships next to EeveeSpotify.dylib, which loads it, and
+# applies the generic Pixie patches to Spotify in memory, each located by code shape (NativeDownloads/jailbreak).
+# IPA builds keep adding the companion to the IPA instead.
+ifeq ($(PIXIE_JAILBREAK),1)
+PIXIE_BUILD_DIR := $(THEOS_PROJECT_DIR)/.theos/pixie-$(or $(THEOS_PACKAGE_SCHEME),rootless)
+PIXIE_DYLIB := $(PIXIE_BUILD_DIR)/SpotifyAudioProbe.dylib
+EeveeSpotify_LDFLAGS += -Wl,-needed_library,$(PIXIE_DYLIB)
+before-all::
+	python3 NativeDownloads/tools/build_jailbreak.py --scheme "$(or $(THEOS_PACKAGE_SCHEME),rootless)" --output-dir "$(PIXIE_BUILD_DIR)"
+endif
+
 # RootHide's compatibility implementation of libroot resolves jailbreak paths
 # through libroothide at runtime. Rootless builds continue to use libroot.
 ifeq ($(THEOS_PACKAGE_SCHEME),roothide)
@@ -116,6 +127,13 @@ else
 		exit 1; \
 	}
 	@echo "staged KaraokeBackgroundShader.metallib"
+endif
+
+ifeq ($(PIXIE_JAILBREAK),1)
+internal-stage::
+	cp "$(PIXIE_DYLIB)" "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/SpotifyAudioProbe.dylib"
+	mkdir -p "$(THEOS_STAGING_DIR)/usr/share/doc/com.eevee.spotify/Pixie"
+	cp "$(PIXIE_BUILD_DIR)"/notices/* "$(THEOS_STAGING_DIR)/usr/share/doc/com.eevee.spotify/Pixie/"
 endif
 
 # Build EeveeSwiftProtobuf.framework from apple/swift-protobuf source. Run
