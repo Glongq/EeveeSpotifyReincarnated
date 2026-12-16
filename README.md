@@ -4,16 +4,17 @@
 > **This is Glongq's independently maintained fork**, not an official EeveeSpotify or Spotify release.
 > Original project: **[SideloadLabs/EeveeSpotifyReincarnated](https://github.com/SideloadLabs/EeveeSpotifyReincarnated)**.
 
-**Current version: Pixie Manager v1.4** · Spotify **9.2.2** (9.2.0 is supported too) · EeveeSpotify **7.5.0**
+**Current version: Pixie Manager v1.5** · Spotify **9.2.6** (9.2.0 and 9.2.2 are supported too; other versions get downloads without export) · EeveeSpotify **7.5.1**
 
 **Fork maintainer:** [Glongq](https://github.com/Glongq)
-
-**Native-download implementation, integration, documentation and local builds:** OpenAI Codex, under Glongq's direction.
 
 **License:** [GPLv3](LICENSE). Upstream history and contributor attribution are retained.
 
 ## What's New
 
+- Pixie 1.5: downloads work on Spotify versions without a target profile; the build finds what it patches by code shape
+- The download limit guard and request mode are set at build time; the "Configured request mode" row is gone
+- Export says at once when it is not available for the installed Spotify version
 - Export downloaded tracks to files: M4A (default) or Ogg
 - Share audio files straight from the Spotify share menu
 - Downloaded tracks manager: browse by artist and release, select, export or delete
@@ -59,7 +60,7 @@ Historical baseline downloads and offline playback were verified by the maintain
 
 ## Source and build
 
-See [BUILD-pixie-v1.4.md](BUILD-pixie-v1.4.md) for the current IPA build commands and [source provenance](NativeDownloads/provenance-pixie-v1.4.json) for source hashes. See the [integration and file map](NativeDownloads/docs/INTEGRATION-MAP.md), [module ownership](NativeDownloads/README.md) and [data contracts](NativeDownloads/docs/CONTRACTS.md). Historical tooling remains available in Git history.
+See [BUILD-pixie-v1.4.md](BUILD-pixie-v1.4.md) for the current IPA build commands and [source provenance](NativeDownloads/provenance-pixie-v1.5.json) for source hashes. See the [integration and file map](NativeDownloads/docs/INTEGRATION-MAP.md), [module ownership](NativeDownloads/README.md) and [data contracts](NativeDownloads/docs/CONTRACTS.md). Historical tooling remains available in Git history.
 
 ## Reporting issues and announcements
 
@@ -72,7 +73,7 @@ The original EeveeSpotifyReincarnated project is maintained by [jaydenjcpy](http
 
 Pixie Manager v1.3 and v1.4 were ported from [Glongq/Vitrine-Pixie](https://github.com/Glongq/Vitrine-Pixie) to EeveeSpotify 7.0.0 / Spotify 9.1.92, and later to Spotify 9.2.0 and 9.2.2 (EeveeSpotify 7.5.0). The native patchers validate the exact Spotify binary and guarded instruction bytes.
 
-**OpenAI Codex** produced the native-download implementation, integration, documentation and local builds under **Glongq's direction**. Glongq performed device testing and supplied feedback. This fork is independent of the upstream maintainers.
+This fork is independent of the upstream maintainers.
 
 [Upstream README](https://github.com/SideloadLabs/EeveeSpotifyReincarnated#readme) · [Contributing](CONTRIBUTING.md) · [Translations](TRANSLATING.md) · [License](LICENSE)
 

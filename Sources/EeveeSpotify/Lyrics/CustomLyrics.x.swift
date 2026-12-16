@@ -8,6 +8,7 @@ struct LegacyLyricsGroup: HookGroup { }
 struct ModernLyricsGroup: HookGroup { }
 struct V91LyricsGroup: HookGroup { }            // 9.1.x-safe subset
 struct LyricsErrorHandlingGroup: HookGroup { }  // not activated on 9.1.x
+struct LyricsAvailabilityGroup: HookGroup { }   // 9.1.x+: has_lyrics forcing only (CustomLyrics+AllTracksLyrics)
 
 var lyricsState = LyricsLoadingState()
 
@@ -15,22 +16,52 @@ var lyricsState = LyricsLoadingState()
 private let geniusLyricsRepository = GeniusLyricsRepository()
 private let petitLyricsRepository = PetitLyricsRepository()
 
-// Overload for 9.1.6 where we only have track ID from URL
-private func loadCustomLyricsForTrackId(_ trackId: String) throws -> Lyrics {
+/// The outcome of resolving a track ID into a search query: the query
+/// itself, which step supplied the metadata, and what the player
+/// observer last reported as the playing track (the fetch log lines
+/// record the last two: a title/artist pair is only as trustworthy
+/// as the step that supplied it).
+struct ResolvedLyricsQuery {
+    let query: LyricsSearchQuery
+    let metadataStep: String
+    let hasMetadata: Bool
+    let reportedTrackId: String?
+}
 
-    var source = UserDefaults.lyricsSource
-
+/// Resolves title/artist (and duration, when the answering step has
+/// it) for a track ID, through the capture / statefulPlayer /
+/// now-playing / Web API chain. Shared by the single-source fetch
+/// below and the cascade job (F3), which needs the same query for a
+/// track whose own lyrics request may not have fired yet.
+func resolveLyricsSearchQuery(trackId: String) -> ResolvedLyricsQuery {
     var currentTitle: String? = nil
     var currentArtist: String? = nil
+    var currentDurationSeconds: Int? = nil
+    var currentIsrc: String? = nil
     var hasMetadata = false
-
-    let needsMetadata = source == .genius || source == .lrclib || source == .petit
+    // Which resolution step produced the metadata, and what the player
+    // observer last reported as the playing track. Both are recorded in the
+    // success log: a title/artist pair is only as trustworthy as the step
+    // that supplied it, and the misattribution fixed below was only visible
+    // in hindsight because neither was logged.
+    var metadataStep = "none"
+    let reportedTrackId = KaraokePlaybackTracker.shared.playerReportedTrackId()
 
     // 1. Use cached metadata if it's for the same track
-    if capturedTrackId == trackId, let title = capturedTrackTitle, let artist = capturedArtistName {
-        currentTitle = title
-        currentArtist = artist
+    if let captured = capturedTrackMetadata(for: trackId) {
+        currentTitle = captured.title
+        currentArtist = captured.artist
+        // The capture's ISRC (Web API step, or learned from a provider
+        // response for this track) rides along: it belongs to the same
+        // ID-matched resolution as the title/artist pair. The capture
+        // is one atomic unit (TrackMetadataCapture), so the ISRC read
+        // here was stored *for this track* — never carried over from
+        // the previous track's capture, the carry-over that once put
+        // the previous track's ISRC on this track's query and had
+        // lrc.red serve the previous track's lyrics under this ID.
+        currentIsrc = captured.isrc
         hasMetadata = true
+        metadataStep = "captured"
     }
 
     // 2. Try statefulPlayer (most reliable on modern Spotify)
@@ -43,9 +74,12 @@ private func loadCustomLyricsForTrackId(_ trackId: String) throws -> Lyrics {
                 currentTitle = track.trackTitle()
                 currentArtist = track.artistName()
                 hasMetadata = true
-                capturedTrackId = trackId
-                capturedTrackTitle = currentTitle
-                capturedArtistName = currentArtist
+                metadataStep = "statefulPlayer"
+                // Stored as one unit, without an ISRC: this step
+                // cannot supply one, so the slot is cleared — a
+                // previous track's ISRC must not survive into this
+                // track's capture.
+                storeCapturedTrackMetadata(trackId: trackId, title: currentTitle, artist: currentArtist)
             }
         }
     }
@@ -53,7 +87,13 @@ private func loadCustomLyricsForTrackId(_ trackId: String) throws -> Lyrics {
     // 3. MPNowPlayingInfoCenter — must be read on the main thread.
     // It always describes the playing track, so it must not be used for another track
     // (Spotify also loads lyrics for tracks that aren't playing yet).
-    let nowPlayingIsThisTrack = KaraokePlaybackTracker.shared.playerReportedTrackId().map { $0 == trackId } ?? true
+    // Adoption therefore requires a *positive* ID match: the player observer
+    // must have reported this request's track as the playing one. Treating a
+    // missing report (nil) as a match filed the playing track's lyrics under
+    // whatever other track ID was being requested (and poisoned the capture
+    // with that pairing), so nil is now a non-match and resolution falls
+    // through to the ID-keyed Web API step instead.
+    let nowPlayingIsThisTrack = reportedTrackId == trackId
     if !hasMetadata && nowPlayingIsThisTrack {
         var npTitle: String? = nil
         var npArtist: String? = nil
@@ -70,9 +110,12 @@ private func loadCustomLyricsForTrackId(_ trackId: String) throws -> Lyrics {
             currentTitle = title
             currentArtist = artist
             hasMetadata = true
-            capturedTrackId = trackId
-            capturedTrackTitle = title
-            capturedArtistName = artist
+            metadataStep = "nowPlaying"
+            // Only reached on a confirmed ID match (see the guard above), so
+            // this pairing is safe to promote into the capture. Stored
+            // as one unit, without an ISRC (this step cannot supply
+            // one, so the slot is cleared with the rest).
+            storeCapturedTrackMetadata(trackId: trackId, title: title, artist: artist)
         }
     }
 
@@ -81,24 +124,53 @@ private func loadCustomLyricsForTrackId(_ trackId: String) throws -> Lyrics {
         if let info = fetchTrackDetails(trackId: trackId, token: token) {
             currentTitle = info.title
             currentArtist = info.artist
+            currentDurationSeconds = info.durationSeconds
+            // The response's ISRC used to be parsed and dropped here;
+            // it is the one ISRC that is certainly this track's own
+            // (the request is keyed by the track ID), so adopt it and
+            // keep it in the capture for later resolutions.
+            currentIsrc = info.isrc
             hasMetadata = true
-            capturedTrackId = trackId
-            capturedTrackTitle = currentTitle
-            capturedArtistName = currentArtist
+            metadataStep = "webAPI"
+            // The one store that carries an ISRC: this response is
+            // keyed by the track ID, so its ISRC is certainly this
+            // track's own, and the capture records it as
+            // authoritative (see CapturedIsrcProvenance).
+            storeCapturedTrackMetadata(trackId: trackId, title: currentTitle, artist: currentArtist, isrc: info.isrc)
         }
     }
 
-    if needsMetadata && !hasMetadata {
-        writeDebugLog("[Lyrics] \(trackId): no title/artist for \(source.description), cannot search")
+    return ResolvedLyricsQuery(
+        query: LyricsSearchQuery(
+            title: currentTitle ?? "",
+            primaryArtist: currentArtist ?? "",
+            spotifyTrackId: trackId,
+            durationSeconds: currentDurationSeconds,
+            isrc: currentIsrc
+        ),
+        metadataStep: metadataStep,
+        hasMetadata: hasMetadata,
+        reportedTrackId: reportedTrackId
+    )
+}
+
+// Overload for 9.1.6 where we only have track ID from URL
+private func loadCustomLyricsForTrackId(_ trackId: String) throws -> Lyrics {
+
+    var source = UserDefaults.lyricsSource
+
+    let resolved = resolveLyricsSearchQuery(trackId: trackId)
+    let searchQuery = resolved.query
+    let metadataStep = resolved.metadataStep
+    let reportedTrackId = resolved.reportedTrackId
+
+    let needsMetadata = source == .genius || source == .lrclib || source == .petit
+
+    if needsMetadata && !resolved.hasMetadata {
+        writeDebugLog("[Lyrics] \(trackId): no title/artist for \(source.description), cannot search (reportedId=\(reportedTrackId ?? "nil"))")
         throw LyricsError.noSuchSong
     }
 
-    let searchQuery = LyricsSearchQuery(
-        title: currentTitle ?? "",
-        primaryArtist: currentArtist ?? "",
-        spotifyTrackId: trackId
-    )
-    
     let options = UserDefaults.lyricsOptions
     
     var repository: LyricsRepository
@@ -108,6 +180,10 @@ private func loadCustomLyricsForTrackId(_ trackId: String) throws -> Lyrics {
         repository = geniusLyricsRepository
     case .lrclib:
         repository = LrclibLyricsRepository.shared
+    case .lrcRed:
+        repository = LrcRedLyricsRepository.shared
+    case .liriQo:
+        repository = LiriQoLyricsRepository.shared
     case .petit:
         repository = petitLyricsRepository
     case .spicylyrics:
@@ -120,9 +196,10 @@ private func loadCustomLyricsForTrackId(_ trackId: String) throws -> Lyrics {
     
     lyricsState = LyricsLoadingState()
 
-    // A fresh fetch starts from nothing, so the custom lyrics button only shows
-    // for lyrics this fetch actually produced.
-    KaraokeLyricsStore.shared.remove(trackId: searchQuery.spotifyTrackId)
+    // The custom lyrics button shows only lyrics this fetch produced; whatever it had
+    // stays until the fetch ends, so asking again for the same song never hides it.
+    let karaokeMark = KaraokeLyricsStore.shared.mark()
+    defer { KaraokeLyricsStore.shared.settle(trackId: searchQuery.spotifyTrackId, since: karaokeMark) }
     
     do {
         lyricsDto = try repository.getLyrics(searchQuery, options: options)
@@ -133,13 +210,14 @@ private func loadCustomLyricsForTrackId(_ trackId: String) throws -> Lyrics {
         } else {
             lyricsState.fallbackError = .unknownError
         }
+        SelectedProviderFailure.shared.record(trackId: searchQuery.spotifyTrackId, error: lyricsState.fallbackError)
 
         // Attempt Genius fallback if enabled and the primary source isn't already Genius.
         // Genius requires title + artist to search — only attempt if we have them.
         let canFallbackToGenius = source != .genius
             && UserDefaults.lyricsOptions.geniusFallback
-            && !(currentTitle ?? "").isEmpty
-            && !(currentArtist ?? "").isEmpty
+            && !searchQuery.title.isEmpty
+            && !searchQuery.primaryArtist.isEmpty
         if canFallbackToGenius {
             source = .genius
             lyricsDto = try geniusLyricsRepository.getLyrics(searchQuery, options: options)
@@ -155,24 +233,46 @@ private func loadCustomLyricsForTrackId(_ trackId: String) throws -> Lyrics {
     
     lyricsState.loadedSuccessfully = true
 
-    writeDebugLog("[Lyrics] \(trackId): \(source.description), \(lyricsDto.lines.count) lines, synced=\(lyricsDto.timeSynced)")
-    publishLineSyncedKaraokeLyrics(lyricsDto, trackId: searchQuery.spotifyTrackId, source: source)
+    writeDebugLog("[Lyrics] \(trackId): \(source.description), \(lyricsDto.lines.count) lines, synced=\(lyricsDto.timeSynced), metadata=\(metadataStep), reportedId=\(reportedTrackId ?? "nil")")
+    publishFetchedKaraokeLyrics(lyricsDto, trackId: searchQuery.spotifyTrackId, source: source, since: karaokeMark)
+    savePlaybackLyrics(trackId: searchQuery.spotifyTrackId, dto: lyricsDto, source: source)
 
     let lyrics = Lyrics.with {
         $0.data = lyricsDto.toSpotifyLyricsData(source: source.description)
     }
-    
+
     return lyrics
 }
 
-/// Feeds the custom lyrics view for sources that only have line-level timing.
-/// Spicy Lyrics publishes its own (word/syllable) data while parsing, so an
-/// existing entry for the track is never overwritten.
-private func publishLineSyncedKaraokeLyrics(_ dto: LyricsDto, trackId: String, source: LyricsSource) {
-    guard source.supportsCustomLyricsView, !trackId.isEmpty,
-          KaraokeLyricsStore.shared.lyrics(forTrackId: trackId) == nil else { return }
+/// Feeds the custom lyrics view with what this fetch produced.
+/// A provider's own (word/syllable) data is only *recorded* while
+/// parsing now — the store's display slot is written deliberately,
+/// never as a parse side effect (audit2 A-1) — so this reads back
+/// the record this fetch's provider left and publishes exactly
+/// that. Sources that only have line-level timing get the
+/// line-synced fill instead, as before; the fill is still never
+/// published over a payload this fetch actually produced.
+private func publishFetchedKaraokeLyrics(_ dto: LyricsDto, trackId: String, source: LyricsSource, since mark: Int) {
+    guard source.supportsCustomLyricsView, !trackId.isEmpty else { return }
+    if let parsed = KaraokeLyricsStore.shared.lyrics(
+        forTrackId: trackId,
+        providerKey: LyricsSourceID(source).description.lowercased(),
+        since: mark
+    ), karaokeBelongsToFetchedSource(parsed, source: source) {
+        KaraokeLyricsStore.shared.set(trackId: trackId, lyrics: parsed)
+        return
+    }
+    guard !KaraokeLyricsStore.shared.wasSet(trackId: trackId, since: mark) else { return }
     guard let karaoke = KaraokeLyricsDto.lineSynced(from: dto, providerName: source.description) else { return }
     KaraokeLyricsStore.shared.set(trackId: trackId, lyrics: karaoke)
+}
+
+/// The same attribution check the cascade's harvest applies
+/// (CascadeJobCenter): a payload with no provider name is Spicy
+/// Lyrics'; any other payload must name the fetching source.
+private func karaokeBelongsToFetchedSource(_ karaoke: KaraokeLyricsDto, source: LyricsSource) -> Bool {
+    guard let providerName = karaoke.providerName else { return source == .spicylyrics }
+    return providerName.caseInsensitiveCompare(source.description) == .orderedSame
 }
 
 private func loadCustomLyricsForCurrentTrack() throws -> Lyrics {
@@ -187,11 +287,15 @@ private func loadCustomLyricsForCurrentTrack() throws -> Lyrics {
     let trackTitle = track.trackTitle()
     let artistName = track.artistName()
 
-    let searchQuery = LyricsSearchQuery(
+    var searchQuery = LyricsSearchQuery(
         title: trackTitle,
         primaryArtist: artistName,
         spotifyTrackId: track.trackIdentifier
     )
+    // The player track object carries no ISRC, but the capture may
+    // hold one for this track (Web API step, or learned from a
+    // provider response); adopt it under the same ID match.
+    searchQuery.isrc = capturedTrackIsrc(for: track.trackIdentifier)
     
     let options = UserDefaults.lyricsOptions
     var source = UserDefaults.lyricsSource
@@ -204,6 +308,10 @@ private func loadCustomLyricsForCurrentTrack() throws -> Lyrics {
         repository = geniusLyricsRepository
     case .lrclib:
         repository = LrclibLyricsRepository.shared
+    case .lrcRed:
+        repository = LrcRedLyricsRepository.shared
+    case .liriQo:
+        repository = LiriQoLyricsRepository.shared
     case .petit:
         repository = petitLyricsRepository
     case .spicylyrics:
@@ -216,9 +324,10 @@ private func loadCustomLyricsForCurrentTrack() throws -> Lyrics {
     
     lyricsState = LyricsLoadingState()
 
-    // A fresh fetch starts from nothing, so the custom lyrics button only shows
-    // for lyrics this fetch actually produced.
-    KaraokeLyricsStore.shared.remove(trackId: searchQuery.spotifyTrackId)
+    // The custom lyrics button shows only lyrics this fetch produced; whatever it had
+    // stays until the fetch ends, so asking again for the same song never hides it.
+    let karaokeMark = KaraokeLyricsStore.shared.mark()
+    defer { KaraokeLyricsStore.shared.settle(trackId: searchQuery.spotifyTrackId, since: karaokeMark) }
     
     do {
         lyricsDto = try repository.getLyrics(searchQuery, options: options)
@@ -248,7 +357,7 @@ private func loadCustomLyricsForCurrentTrack() throws -> Lyrics {
     
     lyricsState.loadedSuccessfully = true
 
-    publishLineSyncedKaraokeLyrics(lyricsDto, trackId: searchQuery.spotifyTrackId, source: source)
+    publishFetchedKaraokeLyrics(lyricsDto, trackId: searchQuery.spotifyTrackId, source: source, since: karaokeMark)
 
     let lyrics = Lyrics.with {
         $0.data = lyricsDto.toSpotifyLyricsData(source: source.description)
@@ -289,6 +398,7 @@ func invalidateLyricsForSourceChange() {
     prefetchedResult = nil
     prefetchingTrackId = nil
     KaraokeLyricsStore.shared.clear()
+    CascadeJobCenter.shared.invalidateAll()
     writeDebugLog("[Lyrics] provider changed — cleared prefetch and custom lyrics view caches")
 }
 
@@ -296,6 +406,14 @@ func invalidateLyricsForSourceChange() {
 /// before Spotify fires its `/color-lyrics/v2` request.
 /// Safe to call multiple times — duplicate calls for the same track are ignored.
 func prefetchLyricsIfNeeded(trackId: String) {
+    // With the cascade on, the prefetch signal starts the cascade job
+    // instead (F3): the single-source prefetch would fetch the
+    // selected source, which cascade mode does not use (U2).
+    if UserDefaults.lyricsCascade.enabled {
+        CascadeJobCenter.shared.ensureJob(trackId: trackId)
+        return
+    }
+
     let source = UserDefaults.lyricsSource
     guard source.isReplacingLyrics else { return }
     // A waiting result from another provider is stale, not "already done".
@@ -314,28 +432,14 @@ func prefetchLyricsIfNeeded(trackId: String) {
             }
         }
         do {
-            var lyrics = try loadCustomLyricsForTrackId(trackId)
+            let lyrics = try loadCustomLyricsForTrackId(trackId)
 
-            // Apply color so the prefetched payload is fully valid on its own.
-            // Mirrors the logic in getLyricsDataForCurrentTrack; prefetch has no
-            // access to Spotify's original lyrics object, so displayOriginalColors
-            // can't be honored here — falls back to the static/bg/gray logic.
-            let lyricsColorsSettings = UserDefaults.lyricsColors
-            if !lyricsColorsSettings.displayOriginalColors {
-                let color: Color
-                if lyricsColorsSettings.useStaticColor {
-                    color = Color(hex: lyricsColorsSettings.staticColor)
-                } else if let uiColor = backgroundViewModel?.color() {
-                    color = Color(uiColor).normalized(lyricsColorsSettings.normalizationFactor)
-                } else {
-                    color = Color.gray
-                }
-                lyrics.colors = LyricsColors.with {
-                    $0.backgroundColor = color.uInt32
-                    $0.lineColor = Color.black.uInt32
-                    $0.activeLineColor = Color.white.uInt32
-                }
-            }
+            // No colors are baked in here: the prefetched payload is
+            // re-resolved at delivery time (getLyricsDataForCurrentTrack),
+            // where Spotify's original lyrics object is available, so the
+            // prefetch path resolves exactly like a direct fetch —
+            // previously it colored (or didn't) by its own copy of the
+            // logic and the two paths could deliver different colors.
 
             // The provider may have been switched while this was in flight.
             guard UserDefaults.lyricsSource == source else {
@@ -376,24 +480,24 @@ func getLyricsDataForCurrentTrack(_ originalPath: String, originalLyrics: Lyrics
         throw LyricsError.noCurrentTrack
     }
 
-    // The player observer doesn't attach on 9.1.x, so the lyrics request is the current-track signal.
+    // The current-track signal until the player observer reports one.
     KaraokePlaybackTracker.shared.updateTrackIdFromLyricsFetch(trackIdentifier)
 
-    if capturedTrackId != trackIdentifier {
-        capturedTrackTitle = nil
-        capturedArtistName = nil
-        capturedTrackId = nil
-    }
+    clearCapturedTrackMetadata(unlessTrackId: trackIdentifier)
 
     // Use a prefetched result if one finished in time for this track.
-    // Note: if displayOriginalColors is on, the prefetched payload won't carry
-    // Spotify's true original colors (prefetch has no access to `originalLyrics`),
-    // so it falls back to static/bg/gray coloring in that case — see the caveat
-    // in prefetchLyricsIfNeeded.
+    // The prefetch stored the lyrics uncolored; colors are resolved
+    // here, with the original lyrics object at hand, by the same
+    // applyLyricsColors a direct fetch goes through — the delivered
+    // colors no longer depend on whether the prefetch won the race.
     if let prefetched = prefetchedResult, prefetched.trackId == trackIdentifier,
        prefetched.source == UserDefaults.lyricsSource {
         prefetchedResult = nil
         writeDebugLog("[Lyrics] using prefetched result for \(trackIdentifier)")
+        if var lyrics = try? Lyrics(serializedBytes: prefetched.data) {
+            applyLyricsColors(&lyrics, originalLyrics: originalLyrics)
+            if let data = try? lyrics.serializedData() { return data }
+        }
         return prefetched.data
     }
 
@@ -415,7 +519,12 @@ func getLyricsDataForCurrentTrack(_ originalPath: String, originalLyrics: Lyrics
     // prefetchedResult) through loadCustomLyricsForTrackId itself; only
     // THIS caller stops waiting on it. A slow fetch isn't wasted, it's just
     // no longer something Spotify's own thread sits through.
-    let fallbackTimeout: TimeInterval = 12.0
+    //
+    // LiriQo answers slowly (its own request budget is 30 s). Giving up on it after 12 s left Spotify with
+    // "no lyrics" for the song: the late answer reached the caches, but nothing asked Spotify again, so no lyrics
+    // view or custom button showed until the player was touched and the request repeated (then answered at once
+    // from the cache). It gets the time its own request is allowed instead.
+    let fallbackTimeout: TimeInterval = UserDefaults.lyricsSource == .liriQo ? 35.0 : 12.0
     let semaphore = DispatchSemaphore(value: 0)
     var fetchedLyrics: Lyrics?
     var fetchedError: Error?
@@ -438,33 +547,29 @@ func getLyricsDataForCurrentTrack(_ originalPath: String, originalLyrics: Lyrics
     guard var lyrics = fetchedLyrics else {
         throw LyricsError.noSuchSong
     }
-    
-    let lyricsColorsSettings = UserDefaults.lyricsColors
-    
-    if lyricsColorsSettings.displayOriginalColors, let originalLyrics = originalLyrics {
-        lyrics.colors = originalLyrics.colors
-    }
-    else {
-        // no track object on 9.1.6: static color, else background color, else gray
-        var color: Color
-        
-        if lyricsColorsSettings.useStaticColor {
-            color = Color(hex: lyricsColorsSettings.staticColor)
-        }
-        else if let uiColor = backgroundViewModel?.color() {
-            color = Color(uiColor)
-                .normalized(lyricsColorsSettings.normalizationFactor)
-        }
-        else {
-            color = Color.gray
-        }
-        
-        lyrics.colors = LyricsColors.with {
-            $0.backgroundColor = color.uInt32
-            $0.lineColor = Color.black.uInt32
-            $0.activeLineColor = Color.white.uInt32
-        }
-    }
-    
+
+    applyLyricsColors(&lyrics, originalLyrics: originalLyrics)
     return try lyrics.serializedData()
+}
+
+/// The colors Spotify's lyrics view gets with a provider's lyrics. Shared with the saved
+/// lyrics that answer a request online (OfflineLyricsSupport), so both look the same.
+/// All deciding happens in LyricsColorResolver — including the readability guarantee
+/// for the text colors, which used to be a fixed black/white pair regardless of the
+/// background.
+func applyLyricsColors(_ lyrics: inout Lyrics, originalLyrics: Lyrics?) {
+    let palette = LyricsColorResolver.resolve(
+        settings: UserDefaults.lyricsColors,
+        original: originalLyrics.map {
+            LyricsColorResolver.Palette(
+                background: $0.colors.backgroundColor,
+                line: $0.colors.lineColor,
+                activeLine: $0.colors.activeLineColor)
+        }
+    )
+    lyrics.colors = LyricsColors.with {
+        $0.backgroundColor = palette.background
+        $0.lineColor = palette.line
+        $0.activeLineColor = palette.activeLine
+    }
 }

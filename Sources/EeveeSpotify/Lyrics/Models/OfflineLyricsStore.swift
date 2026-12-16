@@ -11,8 +11,36 @@ final class OfflineLyricsStore {
     struct Entry: Codable {
         let version: Int
         let options: LyricsOptions
+        /// Spotify's lyrics message, the only part the native lyrics view and database get.
+        /// No lines: the provider found an instrumental (the prompts are made when shown).
         let data: Data
-        // Files from earlier builds may still carry a "karaoke" key; the decoder ignores it.
+        /// JSON of the lyrics Eevee's custom lyrics view shows, made at download as playback makes them.
+        /// Kept as bytes so reading an entry never decodes it.
+        let karaoke: Data?
+        /// What upstream's lyrics header shows for the provider's answer: whether the text
+        /// was romanized, and why the selected provider fell back to Genius ("none": it did not).
+        let romanized: Bool
+        let fallbackReason: String
+        /// F4 (cascade design §4.10): version 2 entries only — the mode
+        /// fingerprint of the cascade configuration that produced this
+        /// result, and the per-component provenance summary (component
+        /// name → source storage key, plus an "incomplete" marker when
+        /// the download walk was cut short by its budget). Both are
+        /// absent from version 1 files, which keep decoding exactly as
+        /// before: a v1 entry is one provider's answer, never a
+        /// cascade result.
+        let cascadeFingerprint: String?
+        let provenance: [String: String]?
+        /// The recording's ISRC (normalized, see
+        /// `LyricsIdentity.normalizedIsrc`) when this version 2 entry
+        /// was saved under the recording's ISRC identity key instead
+        /// of a track key. The ISRC key is the one identity trusted
+        /// with synced lyrics (`LyricsIdentity`), so a result saved
+        /// for one track ID serves every track ID of the same
+        /// recording. Absent from version 1 files and from
+        /// track-keyed cascade entries, which keep decoding exactly
+        /// as before.
+        let isrc: String?
     }
     struct Revision: Equatable {
         let epoch: UInt64
@@ -24,25 +52,34 @@ final class OfflineLyricsStore {
         let bytes: Int
     }
     private struct FileIndex {
-        private var entries: [String: (id: String, bytes: Int)] = [:]
+        /// A file's owning track id, or nil for a shared file (an
+        /// ISRC-keyed cascade entry): a shared file belongs to a
+        /// recording, not to one track, so it counts toward the file
+        /// and byte totals but never toward a track's file count,
+        /// and a directory scan cannot attribute it to a track.
+        private var entries: [String: (id: String?, bytes: Int)] = [:]
         private var filesByTrack: [String: Int] = [:]
         private var bytes = 0
 
         var summary: Summary { Summary(tracks: filesByTrack.count, files: entries.count, bytes: bytes) }
         var trackIds: [String] { Array(filesByTrack.keys) }
-        func names(of ids: Set<String>) -> [String] { entries.compactMap { ids.contains($0.value.id) ? $0.key : nil } }
+        func names(of ids: Set<String>) -> [String] {
+            entries.compactMap { entry in entry.value.id.flatMap { ids.contains($0) ? entry.key : nil } }
+        }
 
-        mutating func put(_ name: String, id: String, bytes length: Int) {
+        mutating func put(_ name: String, id: String?, bytes length: Int) {
             remove(name)
             entries[name] = (id, length)
-            filesByTrack[id, default: 0] += 1
+            if let id { filesByTrack[id, default: 0] += 1 }
             bytes += length
         }
 
         mutating func remove(_ name: String) {
             guard let old = entries.removeValue(forKey: name) else { return }
-            let count = filesByTrack[old.id, default: 1] - 1
-            filesByTrack[old.id] = count == 0 ? nil : count
+            if let id = old.id {
+                let count = filesByTrack[id, default: 1] - 1
+                filesByTrack[id] = count == 0 ? nil : count
+            }
             bytes -= old.bytes
         }
     }
@@ -61,6 +98,10 @@ final class OfflineLyricsStore {
     private var fileIndex: FileIndex?
     private var optionIndex: [String: LyricsOptions] = [:]
     private var missingFiles = Set<String>()
+    /// Removed files not deleted yet: read as missing. A save of the same file keeps it.
+    private var pendingDeletion = Set<String>()
+    /// Removing a large download deletes thousands of files; its caller (main) does not wait.
+    private let deletionQueue = DispatchQueue(label: "EeveeSpotify.OfflineLyrics.deletion", qos: .utility)
 
     private func changed(_ ids: [String]? = nil) {
         // Observers may read the store, so dispatch after releasing its lock.
@@ -86,6 +127,24 @@ final class OfflineLyricsStore {
         guard valid(trackId) else { return nil }
         return directory.appendingPathComponent("\(source)-\(trackId).json", isDirectory: false)
     }
+    /// The cascade's dedicated file key (design §4.10, U2): while the
+    /// cascade is on, the single-source selection is not in effect, so
+    /// a cascade result cannot be keyed by a provider's raw value.
+    /// Mode separation is therefore in the file name itself, and the
+    /// entry's fingerprint distinguishes configurations within the mode.
+    private func cascadeURL(trackId: String) -> URL? {
+        guard valid(trackId) else { return nil }
+        return directory.appendingPathComponent("cascade-\(trackId).json", isDirectory: false)
+    }
+    /// The cascade key for a recording rather than a track: a result
+    /// saved under the ISRC identity is shared by every track ID of
+    /// the recording (`LyricsIdentity` — the ISRC is the one identity
+    /// trusted with synced lyrics). `isrc` is the normalized form
+    /// (`LyricsIdentity.normalizedIsrc`), hence alphanumeric.
+    private func cascadeIsrcURL(isrc: String) -> URL? {
+        guard valid(isrc) else { return nil }
+        return directory.appendingPathComponent("cascade-isrc-\(isrc).json", isDirectory: false)
+    }
     private func currentRevision(_ id: String) -> Revision { Revision(epoch: epoch, track: revisions[id, default: 0]) }
     func revision(trackId: String) -> Revision {
         lock.lock(); defer { lock.unlock() }
@@ -102,9 +161,9 @@ final class OfflineLyricsStore {
     }
 
     private func readEntry(_ url: URL) -> Entry? {
-        guard let data = try? Data(contentsOf: url),
+        guard !pendingDeletion.contains(url.lastPathComponent), let data = try? Data(contentsOf: url),
               let entry = try? JSONDecoder().decode(Entry.self, from: data),
-              entry.version == 1, isUsable(entry) else { return nil }
+              entry.version == 1 || entry.version == 2, isUsable(entry) else { return nil }
         return entry
     }
 
@@ -120,6 +179,61 @@ final class OfflineLyricsStore {
         optionIndex[key] = entry.options
         missingFiles.remove(key)
         guard matches(entry.options, options) else { return nil }
+        return entry
+    }
+
+    /// The saved cascade result for a track (design §4.10): a version 2
+    /// entry under the cascade key, made by the configuration whose
+    /// fingerprint is `fingerprint`. A version 1 entry is never
+    /// returned here — under the cascade it stays what it is (one
+    /// provider's answer) and is only a candidate for being replaced
+    /// by a version 2 result at the next download.
+    func cascadeEntry(trackId: String, options: LyricsOptions, fingerprint: String) -> Entry? {
+        cascadeEntry(trackId: trackId, isrc: nil, options: options, fingerprint: fingerprint)
+    }
+
+    /// The saved cascade result for a track whose recording's ISRC is
+    /// known (design §4.10, ISRC identity): the entry saved under the
+    /// recording's ISRC key is preferred — it is the confirmed result
+    /// for the recording, whichever track ID saved it — and the
+    /// track-keyed entry is the fallback, read exactly as before.
+    /// The configuration fingerprint stays a separate axis: an entry
+    /// made under another configuration is never served, under
+    /// either key.
+    ///
+    /// The shared file outlives any one track's own file, so the
+    /// per-track guards the track file's deletion used to enforce
+    /// are checked here instead: lyrics the user deleted for THIS
+    /// track, or a track whose download was removed, are never
+    /// served through the recording's key. The entry must also
+    /// record the very ISRC it is filed under — a file whose
+    /// contents disagree with its key is not served, so a wrong
+    /// association can never surface as another recording's lyrics.
+    func cascadeEntry(trackId: String, isrc: String?, options: LyricsOptions, fingerprint: String) -> Entry? {
+        lock.lock(); defer { lock.unlock() }
+        if let isrc = LyricsIdentity.normalizedIsrc(isrc), let url = cascadeIsrcURL(isrc: isrc) {
+            loadSuppressed()
+            if !suppressed!.contains(trackId), !removedDownloads!.contains(trackId),
+               let entry = readCascadeEntry(url, options: options, fingerprint: fingerprint),
+               entry.isrc == isrc {
+                return entry
+            }
+        }
+        guard let url = cascadeURL(trackId: trackId) else { return nil }
+        return readCascadeEntry(url, options: options, fingerprint: fingerprint)
+    }
+
+    private func readCascadeEntry(_ url: URL, options: LyricsOptions, fingerprint: String) -> Entry? {
+        let key = url.lastPathComponent
+        guard let entry = readEntry(url) else {
+            optionIndex[key] = nil
+            missingFiles.insert(key)
+            return nil
+        }
+        optionIndex[key] = entry.options
+        missingFiles.remove(key)
+        guard entry.version == 2, entry.cascadeFingerprint == fingerprint,
+              matches(entry.options, options) else { return nil }
         return entry
     }
 
@@ -165,16 +279,60 @@ final class OfflineLyricsStore {
     }
 
     @discardableResult
-    func save(trackId: String, source: Int, options: LyricsOptions, data: Data,
-              revision: Revision? = nil) throws -> Bool {
+    func save(trackId: String, source: Int, options: LyricsOptions, data: Data, karaoke: Data? = nil,
+              romanized: Bool = false, fallbackReason: String = "none", revision: Revision? = nil) throws -> Bool {
         lock.lock(); defer { lock.unlock() }
         loadSuppressed()
         guard let url = url(trackId: trackId, source: source), !suppressed!.contains(trackId), !removedDownloads!.contains(trackId),
               revision == nil || currentRevision(trackId) == revision else { return false }
         try prepareDirectory()
-        let entry = Entry(version: 1, options: options, data: data)
+        let entry = Entry(version: 1, options: options, data: data, karaoke: karaoke,
+                          romanized: romanized, fallbackReason: fallbackReason,
+                          cascadeFingerprint: nil, provenance: nil, isrc: nil)
         let encoded = try JSONEncoder().encode(entry)
         try encoded.write(to: url, options: .atomic)
+        pendingDeletion.remove(url.lastPathComponent)
+        fileIndex?.put(url.lastPathComponent, id: trackId, bytes: encoded.count)
+        optionIndex[url.lastPathComponent] = options
+        missingFiles.remove(url.lastPathComponent)
+        changed([trackId])
+        return true
+    }
+
+    /// Saves a cascade result as a version 2 entry under the cascade
+    /// key (design §4.10). The payload channels are the same as a
+    /// version 1 entry's — the confirmed merge in `data`, the custom
+    /// view's lyrics in `karaoke` — with the producing configuration's
+    /// fingerprint and the component provenance added.
+    ///
+    /// When the recording's ISRC is known, the entry is filed under
+    /// the ISRC identity key instead of the track key, so every
+    /// track ID of the recording shares this one confirmed result.
+    /// The per-track guards (suppression, removed downloads, the
+    /// revision) still key on `trackId` — the track whose work this
+    /// save is. A track-keyed entry for the same track is left in
+    /// place: migration is lazy, the ISRC entry is preferred on read
+    /// from now on, and the old file is never deleted on the say-so
+    /// of a replacement that has not itself been confirmed readable.
+    @discardableResult
+    func saveCascade(trackId: String, isrc: String? = nil, options: LyricsOptions, data: Data, karaoke: Data? = nil,
+                     romanized: Bool = false, fallbackReason: String = "none",
+                     cascadeFingerprint: String, provenance: [String: String],
+                     revision: Revision? = nil) throws -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        loadSuppressed()
+        let normalizedIsrc = LyricsIdentity.normalizedIsrc(isrc)
+        guard let url = normalizedIsrc.flatMap({ cascadeIsrcURL(isrc: $0) }) ?? cascadeURL(trackId: trackId),
+              !suppressed!.contains(trackId), !removedDownloads!.contains(trackId),
+              revision == nil || currentRevision(trackId) == revision else { return false }
+        try prepareDirectory()
+        let entry = Entry(version: 2, options: options, data: data, karaoke: karaoke,
+                          romanized: romanized, fallbackReason: fallbackReason,
+                          cascadeFingerprint: cascadeFingerprint, provenance: provenance,
+                          isrc: normalizedIsrc)
+        let encoded = try JSONEncoder().encode(entry)
+        try encoded.write(to: url, options: .atomic)
+        pendingDeletion.remove(url.lastPathComponent)
         fileIndex?.put(url.lastPathComponent, id: trackId, bytes: encoded.count)
         optionIndex[url.lastPathComponent] = options
         missingFiles.remove(url.lastPathComponent)
@@ -269,11 +427,29 @@ final class OfflineLyricsStore {
         loadContexts()
         return Array(contexts?[context] ?? [])
     }
-    private func lyricFiles() -> [(url: URL, id: String)] {
+    /// Every saved-lyrics file, with the track id it belongs to —
+    /// or nil for an ISRC-keyed cascade file, which belongs to a
+    /// recording: a directory scan cannot attribute it to one
+    /// track, so listings and per-track removal treat it as shared
+    /// (it still counts as a saved file, and `removeAll` clears it
+    /// with the whole directory).
+    private func lyricFiles() -> [(url: URL, id: String?)] {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         return files.compactMap { file in
-            guard file.pathExtension == "json", let dash = file.deletingPathExtension().lastPathComponent.firstIndex(of: "-") else { return nil }
+            guard file.pathExtension == "json", !pendingDeletion.contains(file.lastPathComponent) else { return nil }
             let stem = file.deletingPathExtension().lastPathComponent
+            // Cascade results live under their own key (design §4.10);
+            // they are saved lyrics like any other file here, so
+            // summaries, listings and removal cover them too.
+            if stem.hasPrefix("cascade-isrc-") {
+                let isrc = String(stem.dropFirst("cascade-isrc-".count))
+                return valid(isrc) ? (file, nil) : nil
+            }
+            if stem.hasPrefix("cascade-") {
+                let id = String(stem.dropFirst("cascade-".count))
+                return valid(id) ? (file, id) : nil
+            }
+            guard let dash = stem.firstIndex(of: "-") else { return nil }
             guard Int(stem[..<dash]) != nil else { return nil }
             let id = String(stem[stem.index(after: dash)...])
             return valid(id) ? (file, id) : nil
@@ -291,11 +467,23 @@ final class OfflineLyricsStore {
         }
         return fileIndex!.summary
     }
+    /// Whether `source` has a saved file for the track, without reading it.
+    func hasFile(trackId: String, source: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let url = url(trackId: trackId, source: source), !pendingDeletion.contains(url.lastPathComponent) else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+    /// Whether a cascade result file exists for the track, without reading it.
+    func hasCascadeFile(trackId: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let url = cascadeURL(trackId: trackId), !pendingDeletion.contains(url.lastPathComponent) else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
     func savedTrackIds() -> [String] {
         lock.lock(); defer { lock.unlock() }
         // Only this store writes the folder, so a built index is the folder's content.
         if let fileIndex { return fileIndex.trackIds }
-        return Array(Set(lyricFiles().map(\.id)))
+        return Array(Set(lyricFiles().compactMap(\.id)))
     }
     func remove(trackIds: [String]) throws {
         lock.lock(); defer { lock.unlock() }
@@ -309,15 +497,29 @@ final class OfflineLyricsStore {
         // Removing a few tracks must not list thousands of files while the lock is held.
         let files = fileIndex.map { index in
             index.names(of: ids).map { (url: directory.appendingPathComponent($0, isDirectory: false), id: "") }
-        } ?? lyricFiles().filter { ids.contains($0.id) }
+        } ?? lyricFiles().filter { $0.id.map(ids.contains) ?? false }
+            .map { (url: $0.url, id: "") }
         for file in files {
-            do {
-                do { try FileManager.default.removeItem(at: file.url) }
-                catch CocoaError.fileNoSuchFile {}
-                fileIndex?.remove(file.url.lastPathComponent)
-                optionIndex[file.url.lastPathComponent] = nil
-                missingFiles.insert(file.url.lastPathComponent)
-            } catch { failure = error }
+            let name = file.url.lastPathComponent
+            pendingDeletion.insert(name)
+            fileIndex?.remove(name)
+            optionIndex[name] = nil
+            missingFiles.insert(name)
+        }
+        if !files.isEmpty {
+            deletionQueue.async { [self] in
+                for file in files {
+                    let name = file.url.lastPathComponent
+                    lock.lock()
+                    // A file that cannot be deleted stays hidden until a save replaces it.
+                    if pendingDeletion.contains(name) {
+                        do { try FileManager.default.removeItem(at: file.url); pendingDeletion.remove(name) }
+                        catch CocoaError.fileNoSuchFile { pendingDeletion.remove(name) }
+                        catch {}
+                    }
+                    lock.unlock()
+                }
+            }
         }
         loadContexts()
         for key in Array(contexts!.keys) {
@@ -331,13 +533,14 @@ final class OfflineLyricsStore {
         lock.lock(); defer { lock.unlock() }
         defer { changed() }
         loadSuppressed()
-        suppressed!.formUnion(lyricFiles().map(\.id))
+        suppressed!.formUnion(lyricFiles().compactMap(\.id))
         suppressed!.formUnion(trackIds.filter(valid))
         epoch &+= 1
         contexts = [:]
         fileIndex = nil
         optionIndex = [:]
         missingFiles = []
+        pendingDeletion = []
         if FileManager.default.fileExists(atPath: directory.path) {
             try FileManager.default.removeItem(at: directory)
         }

@@ -19,7 +19,7 @@ struct CheckpointFixture: Encodable {
     let options: LyricsOptions
     let ids: [String]
     let recheckCatalog: Bool
-    var rateLimitRetryIds: [String]? = nil
+    var rateLimitRetryIds: [String] = []
 }
 enum LyricsSource: Int {
     case spicy = 5, genius = 0, petit = 3
@@ -38,7 +38,7 @@ extension Notification.Name {
 final class OfflineLyricsStore {
     static let shared = OfflineLyricsStore()
     struct Revision: Equatable { let epoch: Int }
-    struct Entry { let data: Data }
+    struct Entry { let data: Data; var fallbackReason = "none" }
     struct Summary { let tracks: Int; let bytes: Int }
     let entered = DispatchSemaphore(value: 0)
     let release = DispatchSemaphore(value: 0)
@@ -62,6 +62,9 @@ final class OfflineLyricsStore {
         return queriedIds
     }
     var alreadySaved = Set<String>()
+    /// Saved texts that came from the Genius fallback.
+    var geniusFallbacks = Set<String>()
+    func hasFile(trackId: String, source: Int) -> Bool { geniusFallbacks.contains(trackId) || alreadySaved.contains(trackId) }
     var saved: [String] = []
     var blockSaved = false
     let savedEntered = DispatchSemaphore(value: 0), savedRelease = DispatchSemaphore(value: 0)
@@ -93,6 +96,14 @@ final class KaraokeLyricsStore {
     func remove(trackId: String) {}
     func clear() {}
 }
+// The offline custom lyrics hook the downloader calls when the network goes away.
+final class KaraokePlaybackTracker {
+    static let shared = KaraokePlaybackTracker()
+    func playerReportedTrackId() -> String? { nil }
+    func isPlaying() -> Bool { false }
+}
+func publishSavedLyrics(trackId: String) {}
+func savedDisplayLyrics(_ entry: OfflineLyricsStore.Entry) -> Lyrics? { nil }
 final class NativeOfflineLyrics {
     static let shared = NativeOfflineLyrics()
     static var placeholders: [String] = []
@@ -101,6 +112,8 @@ final class NativeOfflineLyrics {
     var forgetCalls = 0
     func forgetNoLyrics(trackIds: [String]?) { forgetCalls += 1; forgotten += trackIds ?? [] }
     func providerHasNoLyrics(trackId: String) {}
+    var geniusFallbackCount: Int { 2 }
+    var geniusFallbackIds: Set<String> { [] }
 }
 struct Lyrics {
     init(serializedBytes: Data) throws {}
@@ -154,16 +167,18 @@ func holdFetch(_ id: String) -> DispatchSemaphore {
     fetchGates[id] = gate
     return gate
 }
+var rechecked = Set<String>()
 @discardableResult
 func downloadProviderLyrics(trackId id: String,
     metadata: (title: String, artist: String)?, metadataTimeout: TimeInterval,
     expectedRevision: OfflineLyricsStore.Revision, foreground: LyricsForegroundExecution,
-    isCancelled: @escaping () -> Bool) throws -> Lyrics {
+    recheck: Bool = false, isCancelled: @escaping () -> Bool) throws -> Lyrics {
     check(metadataTimeout == 10 || metadataTimeout == 3, "Unexpected metadata deadline")
     if id == "0000000000000000000099" {
         check(metadata == nil && metadataTimeout == 10, "The bulk fetch changed metadata behavior")
     }
     fetchLock.lock()
+    if recheck { rechecked.insert(id) }
     fetchedCount += 1
     attemptsByTrack[id, default: 0] += 1
     let gate = fetchGates.removeValue(forKey: id)
@@ -220,7 +235,7 @@ OfflineLyricsStore.shared.release.signal()
 pump(until: { EeveeOfflineLyricsDownloader.settingsSnapshot()["statistics_loading"] as? Bool == false },
      "Statistics did not recover after a provider switch")
 let ready = EeveeOfflineLyricsDownloader.settingsSnapshot()
-check(ready["tracks"] as? Int == 7 && ready["bytes"] as? Int == 1234, "Statistics were not published")
+check(ready["tracks"] as? Int == 7 && ready["bytes"] as? Int == 1234 && ready["genius_tracks"] as? Int == 2, "Statistics were not published")
 check(ready["all_saved"] as? Bool == true, "Stale provider results replaced current statistics")
 check(ready["scan_active"] as? Bool == false && ready["pending"] as? Int == 0 && fetched == 0,
       "Cancelled library preparation restarted downloads")
@@ -371,11 +386,15 @@ downloader.lyricsForNativeDownload(trackId: manualFirst) { result in
 }
 emitDownload(manualFirst)
 emitDownload(freshAudio)
-pump(until: { attempts(freshAudio) == 1 }, "New audio could not enqueue a text while a manual batch ran")
+// One song loads at a time: the new audio waits in the queue behind the manual fetch.
+pump(until: { EeveeOfflineLyricsDownloader.settingsSnapshot()["pending"] as? Int == 2 },
+     "New audio could not enqueue a text while a manual batch ran")
+check(attempts(freshAudio) == 0, "A second song loaded while one was already loading")
 check(attempts(manualFirst) == 1 && pluginReplies == 0, "Spotify's request did not join the manual fetch")
 manualGate.signal()
-pump(until: { pluginReplies == 1 && EeveeOfflineLyricsDownloader.settingsSnapshot()["pending"] as? Int == 0 },
-     "Manual and Spotify callers did not finish together")
+pump(until: { pluginReplies == 1 && attempts(freshAudio) == 1
+              && EeveeOfflineLyricsDownloader.settingsSnapshot()["pending"] as? Int == 0 },
+     "Manual and Spotify callers did not finish together, or the queued audio never loaded")
 check(attempts(manualFirst) == 1, "The same track fetched twice after joining")
 
 let audioFirst = "0000000000000000000711", completedDuringScan = "0000000000000000000712"
@@ -387,12 +406,14 @@ emitDownload(completedDuringScan)
 EeveeOfflineLyricsDownloader.downloadForTracks([["uri": "spotify:track:\(audioFirst)"]] as NSArray)
 pump(until: {
     let snapshot = EeveeOfflineLyricsDownloader.settingsSnapshot()
-    return snapshot["scan_active"] as? Bool == false && attempts(completedDuringScan) == 1
+    // One song loads at a time: the completed track waits behind the held fetch.
+    return snapshot["scan_active"] as? Bool == false && snapshot["pending"] as? Int == 2
 }, "The scan blocked a new audio completion or failed to start its batch")
 check(EeveeOfflineLyricsDownloader.settingsSnapshot()["library_total"] as? Int == 2,
       "The catalog snapshot lost the track completed during the scan")
 audioGate.signal()
 pump(until: { EeveeOfflineLyricsDownloader.settingsSnapshot()["pending"] as? Int == 0 }, "Joined batch did not complete")
+check(attempts(completedDuringScan) == 1, "The track completed during the scan never loaded")
 check(attempts(audioFirst) == 1, "Manual scan repeated the audio-initiated fetch")
 print("Manual, automatic and Spotify lyrics requests merge in either order")
 
@@ -401,7 +422,6 @@ let finishInFlight = holdFetch(inFlight)
 EeveeOfflineLyricsDownloader.beginLibraryScan()
 EeveeOfflineLyricsDownloader.downloadForTracks([["uri": "spotify:track:\(inFlight)"]] as NSArray)
 pump(until: { attempts(inFlight) == 1 }, "The test fetch did not start")
-downloader.foreground.willResignActive()
 downloader.foreground.didEnterBackground()
 let arrivedWhileInactive = "0000000000000000000722"
 emitDownload(arrivedWhileInactive)
@@ -430,10 +450,21 @@ check(UserDefaults.container.data(forKey: checkpointKey) == nil, "Finishing the 
 check(attempts(inFlight) == 1 && attempts(arrivedWhileInactive) == 1,
       "Returning restarted an already completed request or duplicated the queued audio text")
 
+// Minimized while Spotify plays: iOS keeps it running, so the queue keeps going.
+let whilePlaying = "0000000000000000000799"
+downloader.foreground.isPlaying = { true }
+downloader.foreground.didEnterBackground()
+emitDownload(whilePlaying)
+pump(until: { attempts(whilePlaying) == 1 && EeveeOfflineLyricsDownloader.settingsSnapshot()["pending"] as? Int == 0 },
+     "Lyrics paused while Spotify kept playing in the background")
+downloader.foreground.isPlaying = { false }
+downloader.foreground.didBecomeActive()
+print("Minimized lyrics pause without playback and continue while Spotify plays")
+
 let finishFirstStep = holdFetch(multiStepTrack)
 emitDownload(multiStepTrack)
 pump(until: { attempts(multiStepTrack) == 1 }, "The first provider step did not start")
-downloader.foreground.willResignActive()
+downloader.foreground.didEnterBackground()
 finishFirstStep.signal()
 var reachedFollowup = false
 pump(until: {
@@ -455,12 +486,16 @@ downloader.refreshForCurrentSource(userInitiated: true)
 func visibleBatch() -> [String: Any] {
     EeveeOfflineLyricsDownloader.settingsSnapshot()["batch"] as? [String: Any] ?? [:]
 }
-pump(until: { attempts(refreshOne) == 1 && attempts(refreshTwo) == 1 }, "Provider refresh did not start")
+// One song loads at a time: the second waits until the first completes.
+pump(until: { attempts(refreshOne) + attempts(refreshTwo) == 1 }, "Provider refresh did not start")
 check(visibleBatch()["kind"] as? String == "refresh" && visibleBatch()["total"] as? Int == 2,
       "Automatic refresh did not publish its own visible progress")
-firstRefreshFetch.signal()
-pump(until: { visibleBatch()["completed"] as? Int == 1 }, "Refresh progress failed to count a completed job")
-secondRefreshFetch.signal()
+let refreshFirstGate = attempts(refreshOne) == 1 ? firstRefreshFetch : secondRefreshFetch
+let refreshSecondGate = attempts(refreshOne) == 1 ? secondRefreshFetch : firstRefreshFetch
+refreshFirstGate.signal()
+pump(until: { visibleBatch()["completed"] as? Int == 1 && attempts(refreshOne) == 1 && attempts(refreshTwo) == 1 },
+     "Refresh progress failed to count a completed job, or the next job never started")
+refreshSecondGate.signal()
 pump(until: { visibleBatch().isEmpty }, "Completed refresh left an active progress panel")
 print("Automatic provider refresh reports progress and clears its panel on completion")
 
@@ -498,7 +533,7 @@ downloader.lyricsForNativeDownload(trackId: nextOffline) { result in
 pump(until: { offlineReplies == 1 && EeveeOfflineLyricsDownloader.settingsSnapshot()["pending"] as? Int == 2 },
      "the native callback or one of the two offline jobs was lost")
 check(visibleBatch()["completed"] as? Int == 0 && attempts(nextOffline) == 0, "offline tracks were consumed")
-downloader.foreground.willResignActive()
+downloader.foreground.didEnterBackground()
 downloader.foreground.setNetworkAvailable(true)
 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
 check(attempts(disconnectedTrack) == 1 && attempts(nextOffline) == 0, "reconnection bypassed foreground admission")
@@ -524,13 +559,13 @@ downloader.lyricsForNativeDownload(trackId: rateLimitedOnce) { result in
 pump(until: { rateLimitedNativeReplies == 1 }, "Spotify's joined callback waited behind the retry queue")
 check(visibleBatch()["completed"] as? Int == 0 && attempts(rateLimitedOnce) == 1 && attempts(rateLimitedTwice) == 1,
       "A 429 job retried or counted as complete before the ordinary job finished")
-let retryGate = holdFetch(rateLimitedOnce)
+// The two retries may run in either order; the batch's final counts are logged when it closes.
+let rateLimitSummary = "Missing completed 3/3: saved=2 skipped=0 not_found=0 failed=1 cancelled=0"
+let rateLimitSummariesBefore = logged(rateLimitSummary)
 firstAttemptGate.signal()
-pump(until: { visibleBatch()["completed"] as? Int == 2 }, "The queue did not run its two deferred retries")
-check(visibleBatch()["failed"] as? Int == 1 && visibleBatch()["not_found"] as? Int == 0 && attempts(rateLimitedTwice) == 2,
+pump(until: { visibleBatch().isEmpty }, "The queue did not run its two deferred retries")
+check(logged(rateLimitSummary) == rateLimitSummariesBefore + 1 && attempts(rateLimitedTwice) == 2,
       "A second 429 was retried again or misclassified")
-retryGate.signal()
-pump(until: { visibleBatch().isEmpty }, "A successful 429 retry left the batch open")
 check(attempts(rateLimitedOnce) == 2 && rateLimitedNativeReplies == 1, "A recovered job or native callback ran more than once")
 print("Rate-limited tracks wait for the queue to finish, retry once and preserve progress")
 
@@ -588,7 +623,7 @@ let interruptedQueue = CheckpointFixture(source: UserDefaults.lyricsSource.rawVa
     recheckCatalog: false, rateLimitRetryIds: [restoredRateLimitRetry])
 UserDefaults.container.set(try PropertyListEncoder().encode(interruptedQueue), forKey: checkpointKey)
 let coldDownloader = EeveeOfflineLyricsDownloader()
-coldDownloader.foreground.willResignActive()
+coldDownloader.foreground.didEnterBackground()
 coldDownloader.start()
 RunLoop.current.run(until: Date().addingTimeInterval(0.2))
 check(attempts(checkpointTrack) == 0 && UserDefaults.container.data(forKey: checkpointKey) != nil,
@@ -625,12 +660,18 @@ func launchAttempts() -> [Int] { launchTracks.map(attempts) }
 let yesterday = Date().addingTimeInterval(-LyricsNotFoundStore.retryDelay - 1)
 launch(launchTracks)
 check(launchAttempts() == [1, 1, 1, 1, 2], "The first launch did not ask once, with one 429 retry at the end of the queue")
-check(outcomes.entries(source: launchSource).isSuperset(of: [definiteMiss, noTitleTrack]),
+// A provider miss and a missing title are recorded as retry-later since the
+// downloader fix (they were permanent noSuchSong entries before), so they land
+// in waiting until the retry delay elapses rather than in entries.
+check(outcomes.entries(source: launchSource).union(outcomes.waiting(source: launchSource))
+        .isSuperset(of: [definiteMiss, noTitleTrack]),
       "A provider miss or a definite missing title was not remembered")
+// Definite misses are retried after missRetryDelay (7 days), so they are
+// deferred like temporary failures — just for a week instead of a day.
 let deferred = outcomes.waiting(source: launchSource)
-check(deferred.isSuperset(of: [titleLookupDown, serverDownTrack, rateLimitedLaunch])
-          && deferred.isDisjoint(with: [definiteMiss, noTitleTrack]),
-      "Temporary failures were not deferred to the next day, or a definite result was deferred")
+check(deferred.isSuperset(of: [titleLookupDown, serverDownTrack, rateLimitedLaunch,
+                               definiteMiss, noTitleTrack]),
+      "A temporary or definite miss was not deferred")
 launch(launchTracks)
 launch(launchTracks)
 check(launchAttempts() == [1, 1, 1, 1, 2], "A later launch asked again for a known result")
@@ -645,6 +686,19 @@ NotificationCenter.default.post(name: removal, object: nil, userInfo: [
 drainMain()
 check(!outcomes.entries(source: launchSource).contains(definiteMiss), "A removed download kept its remembered result")
 print("Launches skip known lyrics results and retry temporary failures only the next day")
+
+// A Genius fallback is asked again, with the selected provider only, once a day.
+let geniusTrack = String(format: "%022d", 9_088_001)
+OfflineLyricsStore.shared.geniusFallbacks.insert(geniusTrack)
+OfflineLyricsStore.shared.alreadySaved.insert(geniusTrack)
+outcomes.retryLater(geniusTrack, source: launchSource, now: yesterday)
+launch([geniusTrack])
+check(attempts(geniusTrack) == 1 && rechecked.contains(geniusTrack), "A due Genius fallback was not asked again as a recheck")
+check(outcomes.waiting(source: launchSource).contains(geniusTrack) && !outcomes.entries(source: launchSource).contains(geniusTrack),
+      "A failed recheck was not booked for tomorrow, or was remembered as a definite miss")
+launch([geniusTrack])
+check(attempts(geniusTrack) == 1, "A Genius fallback was asked again before its next day")
+print("Genius fallbacks are asked again with the selected provider once a day")
 
 launch([refusedTrack])
 check(attempts(refusedTrack) == 1 && outcomes.refusal(source: launchSource) != nil

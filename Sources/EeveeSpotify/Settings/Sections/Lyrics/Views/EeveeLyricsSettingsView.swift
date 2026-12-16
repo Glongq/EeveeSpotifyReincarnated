@@ -3,21 +3,35 @@ import SwiftUI
 struct EeveeLyricsSettingsView: View {
     @StateObject var viewModel = EeveeLyricsSettingsViewModel()
     @State private var karaokeOptions: KaraokeOptions = UserDefaults.karaokeOptions
+    @State private var timingOffsets: LyricsTimingOffsets = UserDefaults.lyricsTimingOffsets
+    @State private var timingEnabled: Bool = UserDefaults.lyricsTimingEnabled
     @State var spicyLyricsApiKey: String = UserDefaults.spicyLyricsApiKey
 
     var body: some View {
         List {
-            lyricsSourceSection()
+            cascadeSection()
 
-            if viewModel.lyricsSource != .notReplaced {
+            // U2: while the cascade is on, the single-source selection
+            // (and the Genius fallback switch) does not apply. The
+            // sections stay visible — so what comes back when the
+            // cascade is turned off is on screen — but disabled.
+            lyricsSourceSection()
+                .disabled(viewModel.lyricsCascade.enabled)
+
+            // The lyrics color section lives under UI customization
+            // (EeveeUISettingsView), always shown there.
+
+            if viewModel.lyricsSource != .notReplaced || viewModel.lyricsCascade.enabled {
                 if viewModel.lyricsSource != .genius {
                     geniusFallbackSection()
+                        .disabled(viewModel.lyricsCascade.enabled)
                 }
-                
+
                 hideOnErrorSection()
                 romanizedLyricsSection()
-                
-                if viewModel.lyricsSource.supportsCustomLyricsView {
+                lyricsTimingOffsetSection()
+
+                if viewModel.lyricsSource.supportsCustomLyricsView || viewModel.lyricsCascade.enabled {
                     karaokeAppearanceSection()
                     SettingsResetSection(visible: karaokeOptions != KaraokeOptions()) { karaokeOptions = KaraokeOptions() }
                 }
@@ -28,6 +42,8 @@ struct EeveeLyricsSettingsView: View {
         .eeveeSettingsStyle()
         .animation(.default, value: viewModel.animationValues)
         .onChange(of: karaokeOptions) { UserDefaults.karaokeOptions = $0 }
+        .onChange(of: timingOffsets) { UserDefaults.lyricsTimingOffsets = $0 }
+        .onChange(of: timingEnabled) { UserDefaults.lyricsTimingEnabled = $0 }
         .onChange(of: spicyLyricsApiKey) { UserDefaults.spicyLyricsApiKey = $0 }
     }
 
@@ -97,6 +113,27 @@ struct EeveeLyricsSettingsView: View {
         }
     }
     
+    @ViewBuilder private func lyricsTimingOffsetSection() -> some View {
+        Section {
+            Toggle("lyrics_timing_offset_enabled".localized, isOn: $timingEnabled)
+
+            if timingEnabled {
+                Stepper(value: $timingOffsets.globalMs, in: -2_000...2_000, step: 100) {
+                    HStack {
+                        Text("lyrics_timing_offset_global".localized)
+                        Spacer()
+                        Text(LyricsTimingOffsets.format(timingOffsets.globalMs))
+                            .foregroundColor(.gray)
+                    }
+                }
+            }
+        } header: {
+            Text("lyrics_timing_offset_section".localized)
+        } footer: {
+            Text("lyrics_timing_offset_description".localized)
+        }
+    }
+
     @ViewBuilder private func hideOnErrorSection() -> some View {
         Section {
             Toggle(

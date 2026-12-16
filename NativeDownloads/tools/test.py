@@ -54,7 +54,7 @@ FIXTURES = (
     Fixture("journal_poll_scope", "diagnostics", ("journal_poll_scope.m",)),
     Fixture("offline_library_catalog", "library", ("OfflineLibraryCatalog.m", "WireProto.m", "offline_library_catalog.m")),
     # Allow CI scheduling headroom around this fixture's 25 ms mock responses.
-    Fixture("offline_catalog_transport", "transport", ("OfflineLibraryCatalog.m", "SpotifyTransportRegistry.m", "SpotifyServiceCalls.m", "SpotifyTransportHooks.m", "WireProto.m", "offline_catalog_transport.m"), scenarios=tuple((s,) for s in ("candidate_churn", "service_route", "stream_route", "method_route", "slow_route", "cancel_reopen", "cancel_late_route", "service_isolation", "invalid_proof", "weak_route", "bridge_last", "late_reply", "cancel_before_send", "exhaustion", "stream_once", "persisted_route", "persisted_invalid")), defines=("SAP_TEST_SERVICE_TIMEOUT_SECONDS=0.2",)),
+    Fixture("offline_catalog_transport", "transport", ("OfflineLibraryCatalog.m", "SpotifyTransportRegistry.m", "SpotifyServiceCalls.m", "SpotifyTransportHooks.m", "WireProto.m", "offline_catalog_transport.m"), scenarios=tuple((s,) for s in ("candidate_churn", "service_route", "stream_route", "method_route", "slow_route", "cancel_reopen", "cancel_late_route", "service_isolation", "invalid_proof", "weak_route", "bridge_last", "late_reply", "cancel_before_send", "exhaustion", "stream_once", "persisted_route", "persisted_invalid", "stream_parallel", "stream_route_learned", "command_route", "command_route_released", "proof_without_diagnostics", "stream_global_proof")), defines=("SAP_TEST_SERVICE_TIMEOUT_SECONDS=0.2",)),
     Fixture("offline_lyrics", "transport", ("OfflineLyrics.m", "WireProto.m", "offline_lyrics.m")),
     Fixture("spotify_cache_clear", "library", ("SpotifyCacheClear.m", "WireProto.m", "spotify_cache_clear.m"), scenarios=tuple((s,) for s in ("normal", "stats_unreadable", "error", "not_invoked", "busy"))),
     Fixture("offline_library_delete", "library", ("OfflineLibraryDelete.m", "WireProto.m", "offline_library_delete.m")),
@@ -80,13 +80,14 @@ FIXTURES = (
     Fixture("download_evidence", "config", ("download_evidence.m",)),
     Fixture("journal_lazy_payload", "diagnostics", ("journal_lazy_payload.m",)),
     Fixture("native_setup_status", "config", ("native_setup_status.m",)),
-    Fixture("key_mode_policy", "config", ("key_mode_policy.c",), frameworks=()),
+    Fixture("restriction_setter_shape", "config", ("restriction_setter_shape.c",)),
     Fixture("process_scope", "config", ("process_scope.m",)),
     Fixture("localization", "config", ("Localization.m", "localization.m"), scenarios=(("en", "-AppleLanguages", "(en-GB)"), ("ru", "-AppleLanguages", "(ru-RU, en)"), ("en", "-AppleLanguages", "(uk-UA, en)"))),
     Fixture("player_trace", "diagnostics", ("PlayerTrace.m", "WireProto.m", "player_trace.m"), diagnostics=True),
     Fixture("track_journal", "diagnostics", ("WireProto.m", "NativeErrorLog.m", "PlayerTrace.m", "track_journal.m"), groups=("journal",), diagnostics=True),
-    Fixture("diagnostic_trace", "diagnostics", ("DiagnosticTrace.m", "NativeKeyTrace.m", "WireProto.m", "diagnostic_trace.m"), scenarios=tuple((s,) for s in ("normal", "rotation", "loss", "write_error", "reset", "off_reset", "noise"))),
-    Fixture("support_log", "diagnostics", ("SupportLogSerializer.m", "support_log.m")),
+    Fixture("diagnostic_trace", "diagnostics", ("DiagnosticTrace.m", "NativeKeyTrace.m", "WireProto.m", "diagnostic_trace.m"), scenarios=tuple((s,) for s in ("normal", "rotation", "loss", "write_error", "reset", "off_reset", "noise", "relevance"))),
+    Fixture("core_log", "diagnostics", ("CoreLog.m", "core_log.m"), diagnostics=True, scenarios=(("main",), ("own",))),
+    Fixture("offline_backup", "diagnostics", ("OfflineBackup.m", "WireProto.m", "offline_backup.m"), diagnostics=True),
     Fixture("track_download", "transport", ("PlayerTrace.m", "WireProto.m", "track_download.m"), groups=("manual_download",), diagnostics=True),
     Fixture("artist_session", "session", ("WireProto.m", "artist_session.m"), groups=("artist_session",)),
     Fixture("artist_metadata", "catalog", ("ArtistMetadata.m", "WireProto.m", "artist_metadata.m")),
@@ -135,6 +136,9 @@ def fixture_sources(test: Fixture) -> list[Path]:
     if any(p.name=="NativeCacheMap.m" for p in paths):paths.append(source("ExportCacheIndex.m"))
     if any(b'#import "Localization.h"' in p.read_bytes() for p in paths):
         paths.append(source("Localization.m"))
+    # Pixie's strings come from Eevee; without Eevee a fixture gets its English text.
+    if test.name != "localization" and any(p.name == "Localization.m" for p in paths):
+        paths.append(source("eevee_localized_english.m"))
     return list(dict.fromkeys(paths))
 
 

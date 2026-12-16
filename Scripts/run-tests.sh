@@ -19,6 +19,15 @@ for main_swift in Tests/*/main.swift; do
 
     extra_sources=()
     case "$suite_name" in
+        HomeFeedFilter)
+            extra_sources+=("Sources/EeveeSpotify/Pages/HomeFeedFilter.swift" "Sources/EeveeSpotify/Pages/HomeFeedCapture.swift" "Sources/EeveeSpotify/Pages/HomeShelfPolicy.swift")
+            ;;
+        HomeRecommendationMatcher)
+            extra_sources+=("Sources/EeveeSpotify/Pages/HomeRecommendationMatcher.swift")
+            ;;
+        LyricsRomanization)
+            extra_sources+=("Sources/EeveeSpotify/Lyrics/Models/LyricsRomanization.swift")
+            ;;
         NativeOfflineLyricsFormat)
             extra_sources+=("Sources/EeveeSpotify/Lyrics/Models/NativeOfflineLyricsFormat.swift")
             ;;
@@ -40,13 +49,43 @@ for main_swift in Tests/*/main.swift; do
             ;;
         LyricsDownloadHTTP)
             extra_sources+=("Sources/EeveeSpotify/Lyrics/LyricsRequestGate.swift"
-                "Sources/EeveeSpotify/Lyrics/LyricsDownloadHTTP.swift")
+                "Sources/EeveeSpotify/Lyrics/LyricsDownloadHTTP.swift"
+                # The download context carries the custom view's lyrics.
+                "Sources/EeveeSpotify/Lyrics/Models/KaraokeLyricsDto.swift")
+            ;;
+        KaraokeStoreHarvest)
+            extra_sources+=("Sources/EeveeSpotify/Lyrics/Models/KaraokeLyricsDto.swift"
+                "Sources/EeveeSpotify/Lyrics/Models/KaraokeLyricsStore.swift")
+            ;;
+        LyricsColors)
+            # The single lyrics color decision: contrast guarantee
+            # for text colors, custom colors, original-colors
+            # compatibility, settings backward compatibility.
+            extra_sources+=("Sources/EeveeSpotify/Lyrics/Models/LyricsColorResolver.swift"
+                "Sources/EeveeSpotify/Lyrics/Models/Settings/LyricsColorOptions.swift")
             ;;
         LyricsTaskState)
             extra_sources+=("Sources/EeveeSpotify/Lyrics/LyricsTaskState.swift")
             ;;
         LyricsNotFoundStore)
             extra_sources+=("Sources/EeveeSpotify/Lyrics/LyricsNotFoundStore.swift")
+            ;;
+        LyricsfileKaraoke)
+            extra_sources+=("Sources/EeveeSpotify/Lyrics/Models/KaraokeLyricsDto.swift"
+                "Sources/EeveeSpotify/Lyrics/Models/KaraokeLyricsDto+Lyricsfile.swift")
+            ;;
+        LyricsMatchVerification)
+            extra_sources+=("Sources/EeveeSpotify/Lyrics/Models/LyricsIdentity.swift"
+                "Sources/EeveeSpotify/Lyrics/Models/LyricsMatchVerification.swift")
+            ;;
+        LyricsTranslationVerification)
+            extra_sources+=("Sources/EeveeSpotify/Lyrics/Models/LyricsTranslationDto.swift"
+                "Sources/EeveeSpotify/Lyrics/Models/LyricsTranslationVerification.swift")
+            ;;
+        LyricsTranslationAlignment)
+            extra_sources+=("Sources/EeveeSpotify/Lyrics/Models/LyricsTranslationDto.swift"
+                "Sources/EeveeSpotify/Lyrics/Models/LyricsTranslationVerification.swift"
+                "Sources/EeveeSpotify/Lyrics/Models/LyricsTranslationAlignment.swift")
             ;;
         OfflineLyricsStore)
             extra_sources+=("Sources/EeveeSpotify/Lyrics/Models/OfflineLyricsStore.swift"
@@ -61,6 +100,9 @@ for main_swift in Tests/*/main.swift; do
             ;;
         NativeLyricsMetadata)
             extra_sources+=("Sources/EeveeSpotify/Lyrics/NativeLyricsMetadata.swift")
+            ;;
+        NativeLyricsCard)
+            extra_sources+=("Sources/EeveeSpotify/Lyrics/NativeLyricsCard.swift")
             ;;
         BrowsitaSectionStripper)
             extra_sources+=("Sources/EeveeSpotify/Premium/Helpers/BrowsitaSectionStripper.swift")

@@ -6,6 +6,18 @@ private let liveMessagingAssignmentKeys = Set([
     "ios-feature-sidedrawer-platform.is_list_page_enabled"
 ])
 
+// "Overwrite configuration" swaps in a bundled snapshot (9.1.76) for the whole resolved configuration.
+// Auth/session gates are account- and build-specific, so they stay live: replacing them made 9.2.x
+// drop the session on the next launch (logged out after enabling the option and restarting), and offline/download/
+// storage settings stay live too, because swapping them made Spotify purge downloaded songs on that restart.
+private let liveSessionAssignmentFragments = ["auth", "login", "logout", "session", "oauth", "credential", "offline", "download", "storage", "cache",
+                                              "token", "sso", "onboarding", "identity"]
+
+private func isLiveSessionAssignment(scope: String, name: String) -> Bool {
+    let key = "\(scope).\(name)".lowercased()
+    return liveSessionAssignmentFragments.contains { key.contains($0) }
+}
+
 func modifyRemoteConfiguration(_ configuration: inout UcsResponse) {
     modifyAttributes(&configuration.attributes.accountAttributes)
 
@@ -17,14 +29,23 @@ func modifyRemoteConfiguration(_ configuration: inout UcsResponse) {
         // Premium snapshot can otherwise hide the chat UI for a different cohort.
         let liveMessagingAssignments = configuration.assignedValues.filter {
             liveMessagingAssignmentKeys.contains("\($0.propertyID.scope).\($0.propertyID.name)")
+                || isLiveSessionAssignment(scope: $0.propertyID.scope, name: $0.propertyID.name)
         }
 
-        configuration.resolve.configuration = try! BundleHelper.shared.resolveConfiguration()
+        // If the bundled snapshot can't be resolved, keep Spotify's own
+        // configuration instead of crashing mid-modification; the targeted
+        // changes in modifyAssignedValues below still apply.
+        if let resolvedConfiguration = try? BundleHelper.shared.resolveConfiguration() {
+            configuration.resolve.configuration = resolvedConfiguration
 
-        configuration.assignedValues.removeAll {
-            liveMessagingAssignmentKeys.contains("\($0.propertyID.scope).\($0.propertyID.name)")
+            configuration.assignedValues.removeAll {
+                liveMessagingAssignmentKeys.contains("\($0.propertyID.scope).\($0.propertyID.name)")
+                    || isLiveSessionAssignment(scope: $0.propertyID.scope, name: $0.propertyID.name)
+            }
+            configuration.assignedValues.append(contentsOf: liveMessagingAssignments)
+        } else {
+            writeDebugLog("[RemoteConfig] resolveConfiguration failed — skipping configuration overwrite")
         }
-        configuration.assignedValues.append(contentsOf: liveMessagingAssignments)
     }
 
     // Apply targeted changes after an optional full overwrite. Doing it
@@ -33,7 +54,31 @@ func modifyRemoteConfiguration(_ configuration: inout UcsResponse) {
     modifyAssignedValues(&configuration.assignedValues)
 }
 
+// Lyrics native block gate (9.2.2, statically determined): every native
+// lyrics surface in Now Playing — the scroll provider
+// (Lyrics_NPVCommunicatorImpl.LyricsScrollDataProvider) and the lyrics
+// card element (Lyrics_CardElementImpl) — is fed by
+// Lyrics_RepositoryImpl, whose fetch first runs a metadata check and
+// fails with LyricsRepositoryError.metadataCheckFailed when the track's
+// server-side metadata says it has no lyrics. That check reads metadata
+// Eevee cannot patch (the v4 SPTPlayerTrack has_lyrics injection only
+// feeds the fullscreen page's own request), which is why tracks without
+// official lyrics got lyrics in the page but never the native block.
+// The ios-feature-lyrics property set the repository itself reads —
+// its own fields mirror enable_common_capping, is_get_lyrics_v2_enabled,
+// lyrics_offline_enabled and enable_v2_extended_metadata_colors from
+// the same set — declares enable_has_lyrics_check_bypass for exactly
+// this check. Forcing it on lets the repository fetch anyway; Eevee's
+// /color-lyrics/v2 substitution then serves the lyrics.
+private let lyricsHasLyricsCheckBypass = EeveePropertyReplacement(
+    name: "enable_has_lyrics_check_bypass",
+    scope: "ios-feature-lyrics",
+    modification: .forceBool(true)
+)
+
 private let propertyReplacements = [
+    lyricsHasLyricsCheckBypass,
+
     // Append when the account's config omits them, so they work without overwrite-configuration.
     EeveePropertyReplacement(name: "crossfade_enabled", scope: "ios-feature-settings", modification: .forceBool(true)),
     EeveePropertyReplacement(name: "automix_enabled", scope: "ios-feature-settings", modification: .forceBool(true)),
@@ -51,6 +96,7 @@ private let propertyReplacements = [
     EeveePropertyReplacement(name: "enable_pick_and_shuffle_dynamic_cap", modification: .remove),
     EeveePropertyReplacement(name: "pick_and_shuffle_timecap", modification: .remove),
     EeveePropertyReplacement(scope: "ios-feature-queue", modification: .remove),
+    EeveePropertyReplacement(name: "enable_queue_expiration", scope: "core-player", modification: .forceBool(false)),
     
     // also capping idk
     EeveePropertyReplacement(name: "enable_free_on_demand_experiment", modification: .remove),
@@ -390,8 +436,17 @@ private let propertyReplacements = [
     EeveePropertyReplacement(name: "enable_sharing_v2", modification: .forceBool(true))
 ]
 
+// With Pixie: turn the core's offline playable cache (Offline Backup) on. Cached keys are usable offline only while
+// it is on; whether it is used is Spotify's own Offline access switch. offline_playable_cache_allow_default stays
+// the server's: with it on, the core switches Offline access on by itself, marked automatic; the server refused
+// that device token (7028) and the core then removed every download.
+let offlineBackupReplacements = [
+    EeveePropertyReplacement(name: "offline_playable_cache", scope: "core-offline", modification: .forceBool(true)),
+]
+
 private func modifyAssignedValues(_ values: inout [AssignedValue]) {
     applyPropertyReplacements(propertyReplacements, to: &values)
+    if pixieCompanionPresent { applyPropertyReplacements(offlineBackupReplacements, to: &values) }
 
     for index in values.indices {
         let scope = values[index].propertyID.scope.lowercased()
@@ -404,17 +459,112 @@ private func modifyAssignedValues(_ values: inout [AssignedValue]) {
     }
 }
 
+// The subset of propertyReplacements vetted for 9.2's remote-config v3 path.
+// A declaration is included only when every
+// (scope, name) pair it can touch is backed in 9.2.2 — present in the binary's
+// registration literals / read keys or in a captured UCS snapshot — and its
+// consumer and intended value are the ones already established on the
+// bootstrap/customize path. Declarations whose names have no 9.2.2 backing
+// (the defensive name scatter) stay bootstrap/customize-only: they are no-ops
+// here, and older Spotify versions still need them there. Scoped declarations
+// already subsumed by a scope removal below (adonappopen's enabled /
+// background_refresh_frequency_seconds, embeddednpv's foreground_enabled /
+// music_track_change_enabled) are not repeated.
+private let v3PropertyReplacements = [
+    // capping — removing the assignment is what disables the cap; the same
+    // removals already run on the bootstrap path. enable_common_capping is
+    // also read from ios-feature-lyrics by the lyrics repository.
+    EeveePropertyReplacement(name: "enable_common_capping", modification: .remove),
+    EeveePropertyReplacement(name: "enable_pns_common_capping", modification: .remove),
+    EeveePropertyReplacement(name: "enable_pick_and_shuffle_common_capping", modification: .remove),
+    EeveePropertyReplacement(name: "enable_pick_and_shuffle_dynamic_cap", modification: .remove),
+    EeveePropertyReplacement(name: "pick_and_shuffle_timecap", modification: .remove),
+
+    // Free on-demand / MFT Plus queue gating and the playback timeout
+    // (the deadends UI pair is assigned true in the 9.1.76 snapshot; the
+    // timeout action is assigned "Pause" there and is set to "Nothing").
+    EeveePropertyReplacement(name: "enable_free_on_demand_experiment", modification: .remove),
+    EeveePropertyReplacement(name: "enable_mft_plus_queue", modification: .remove),
+    EeveePropertyReplacement(name: "enable_mft_plus_extended_queue", modification: .remove),
+    EeveePropertyReplacement(name: "enable_playback_timeout_service", modification: .setBool(false)),
+    EeveePropertyReplacement(name: "enable_playback_timeout_error_ui", modification: .setBool(false)),
+    EeveePropertyReplacement(name: "playback_timeout_action", modification: .setEnum("Nothing")),
+
+    // Queue feature scope (all 11 of its 9.2.2 properties are backed).
+    EeveePropertyReplacement(scope: "ios-feature-queue", modification: .remove),
+
+    // Ad scopes whose 9.2.2 property sets are backed. Removing the scope's
+    // assignments leaves the ad services on their no-config defaults, as on
+    // the bootstrap path.
+    EeveePropertyReplacement(scope: "ios-ad-on-app-open", modification: .remove),
+    EeveePropertyReplacement(scope: "ios-feature-adonappopen", modification: .remove),
+    EeveePropertyReplacement(scope: "ios-feature-marquee", modification: .remove),
+    EeveePropertyReplacement(scope: "ios-feature-leavebehindadsbase", modification: .remove),
+    EeveePropertyReplacement(scope: "ios-feature-instreamads", modification: .remove),
+    EeveePropertyReplacement(scope: "ios-adsembedded-embeddedctaelements-impl", modification: .remove),
+    EeveePropertyReplacement(scope: "ios-adsnowplaying-embeddednpv-impl", modification: .remove),
+    EeveePropertyReplacement(scope: "ios-adsplatform-elementimpl", modification: .remove),
+    EeveePropertyReplacement(scope: "ios-system-adssponsoredcontext", modification: .remove),
+    EeveePropertyReplacement(scope: "ios-feature-adsswift", modification: .remove),
+    EeveePropertyReplacement(scope: "ios-feature-adsidentitytracking", modification: .remove),
+
+    // Ads base infrastructure toggles.
+    EeveePropertyReplacement(name: "enable_ads_connect_state_observer", scope: "ios-feature-adsbase", modification: .setBool(false)),
+    EeveePropertyReplacement(name: "enable_minimal_preroll_management", scope: "ios-feature-adsbase", modification: .setBool(false)),
+
+    // Leave-behind / Now Playing ad surfaces.
+    EeveePropertyReplacement(name: "embedded_npv_video_show_with_canvas", scope: "ios-feature-adsnowplayingui", modification: .forceBool(false)),
+    EeveePropertyReplacement(name: "unified_leavebehind_npv_scroll_music_enabled", scope: "ios-nowplaying-scroll-impl", modification: .forceBool(false)),
+    EeveePropertyReplacement(name: "unified_leavebehind_npv_scroll_podcast_enabled", scope: "ios-nowplaying-scroll-impl", modification: .forceBool(false)),
+    EeveePropertyReplacement(name: "use_unified_leavebehind_fetch", scope: "ios-feature-embeddedplaylist", modification: .forceBool(false)),
+    EeveePropertyReplacement(name: "music_npv_leavebehinds_enabled", modification: .setBool(false)),
+    EeveePropertyReplacement(name: "show_skip_button_during_skippable_ads", modification: .setBool(true)),
+
+    // Search page ads & promotions (all three assigned true in snapshots).
+    EeveePropertyReplacement(name: "prompted_playlist_merchandizing_enabled", scope: "ios-feature-search", modification: .setBool(false)),
+    EeveePropertyReplacement(name: "social_proof_plays_in_search_enabled", scope: "ios-feature-search", modification: .setBool(false)),
+    EeveePropertyReplacement(name: "video_carousel_section_enabled", scope: "ios-feature-search", modification: .setBool(false)),
+
+    // Scoped upsells (ReinventFree / media quality / listening parties / Jam).
+    EeveePropertyReplacement(name: "is_promo_cta_enabled", scope: "ios-reinventfree-contextualupsellpremiumpromo-impl", modification: .forceBool(false)),
+    EeveePropertyReplacement(name: "enable_video_time_cap_upsell", scope: "ios-reinventfree-controllerui-impl", modification: .forceBool(false)),
+    EeveePropertyReplacement(name: "enable_video_time_cap_upsell_on_search", scope: "ios-reinventfree-controllerui-impl", modification: .forceBool(false)),
+    EeveePropertyReplacement(name: "music_video_upsell_enabled", scope: "ios-reinventfree-timecappivot-impl", modification: .forceBool(false)),
+    EeveePropertyReplacement(name: "is_gbb_upsell_enabled", scope: "ios-settings-mediaqualitypageplugin-impl", modification: .forceBool(false)),
+    EeveePropertyReplacement(name: "should_show_pigeon_upsell", scope: "ios-settings-mediaqualitypageplugin-impl", modification: .forceBool(false)),
+    EeveePropertyReplacement(name: "preview_ended_upsell_enabled", scope: "ios-system-listeningparties", modification: .forceBool(false)),
+    EeveePropertyReplacement(
+        name: ServerSidedFeaturePolicy.premiumGatedJamEntryPoint.name,
+        scope: ServerSidedFeaturePolicy.premiumGatedJamEntryPoint.scope,
+        modification: .forceBool(false)
+    ),
+
+    // Playback settings companions to the crossfade set (automix on, and
+    // gapless read from the local prefs rather than the server's settings).
+    EeveePropertyReplacement(name: "automix_enabled", scope: "ios-feature-settings", modification: .forceBool(true)),
+    EeveePropertyReplacement(name: "use_playback_settings_gapless", scope: "ios-feature-settings", modification: .forceBool(false)),
+
+    // Lyrics share — the two share gates actually registered in 9.2.2
+    // (both assigned true in the snapshots); forceBool also seeds them
+    // when a free account's response omits them.
+    EeveePropertyReplacement(name: "enable_share_link_preview_uploads", scope: "ios-feature-lyrics", modification: .forceBool(true)),
+    EeveePropertyReplacement(name: "enable_sharing_v2", scope: "ios-feature-lyrics", modification: .forceBool(true))
+]
+
 /// Rewrites 9.2's remote configuration (remote-config-resolver/v3/configuration),
 /// a serialized `ResolveResponse`. On 9.2 it replaces the bootstrap and customize
-/// responses modifyRemoteConfiguration rewrites, so none of propertyReplacements
-/// reach it; only the crossfade replacements are applied here so far. Returns nil
+/// responses modifyRemoteConfiguration rewrites, so propertyReplacements does
 /// when the bytes are not that proto or nothing changed, so the caller leaves the
 /// response untouched.
 func rewriteRemoteConfigurationData(_ data: Data) -> Data? {
     guard var response = try? ResolveResponse(serializedBytes: data),
           !response.configuration.assignedValues.isEmpty else { return nil }
 
-    let replacements = EeveeCrossfade.replacements
+let replacements = EeveeCrossfade.replacements + v3PropertyReplacements + [lyricsHasLyricsCheckBypass] + [
+        // 9.2's remote config can flip automix off even though ios-feature-settings.
+        // automix_enabled is forced above; keep the Playback settings row visible.
+        EeveePropertyReplacement(name: "automix_enabled", scope: "ios-feature-settings", modification: .forceBool(true))
+    ] + (pixieCompanionPresent ? offlineBackupReplacements : [])
     func summary() -> String {
         replacements.compactMap { replacement in
             guard let scope = replacement.scope, let name = replacement.name else { return nil }
@@ -551,6 +701,10 @@ private func modifyAttributes(_ attributes: inout [String: AccountAttribute]) {
         $0.stringValue = "premium"
     }
 
+    attributes["product"] = AccountAttribute.with {
+        $0.stringValue = "premium"
+    }
+
     attributes["financial-product"] = AccountAttribute.with {
         $0.stringValue = "pr:premium,tc:0"
     }
@@ -605,6 +759,58 @@ private func modifyAttributes(_ attributes: inout [String: AccountAttribute]) {
 
     attributes["unrestricted"] = AccountAttribute.with {
         $0.boolValue = true
+    }
+
+    // Product-state consolidation:
+    // these keys used to be forced only at the SPTCoreProductState getter
+    // surface (EeveePremiumForce), so consumers reading the product-state
+    // store directly (values() dictionaries, the C++ core) still saw the
+    // server's values while getter consumers saw the forced ones. Setting
+    // them here, at the source the store is built from, gives every reader
+    // the same value; the getter allowlist now only keeps
+    // "previous-streaming-rules", which the attribute map cannot express.
+    // Values are byte-identical to the old getter forcing.
+    attributes["audio-ad-frequency"] = AccountAttribute.with {
+        $0.stringValue = "0"
+    }
+
+    attributes["video-ad-frequency"] = AccountAttribute.with {
+        $0.stringValue = "0"
+    }
+
+    attributes["ad-formats"] = AccountAttribute.with {
+        $0.stringValue = ""
+    }
+
+    attributes["shuffle"] = AccountAttribute.with {
+        $0.stringValue = "0"
+    }
+
+    attributes["shuffle-mode"] = AccountAttribute.with {
+        $0.stringValue = "0"
+    }
+
+    // Server pushes these to trigger ForcedLogoutDaemon /
+    // AccessTokenRevokerDaemon. Empty at the source neutralizes the push
+    // for every product-state reader, not just the ObjC getters.
+    attributes["forced_logout"] = AccountAttribute.with {
+        $0.stringValue = ""
+    }
+
+    attributes["forced_logout_abroad_since"] = AccountAttribute.with {
+        $0.stringValue = ""
+    }
+
+    attributes["force_logout"] = AccountAttribute.with {
+        $0.stringValue = ""
+    }
+
+    attributes["logout_required"] = AccountAttribute.with {
+        $0.stringValue = "0"
+    }
+
+    attributes["session_invalidated"] = AccountAttribute.with {
+        $0.stringValue = "0"
     }
 
     // Premium-vs-free product-state deltas. boolValue serializes as "0"/"1".
@@ -691,6 +897,12 @@ if needsLocalSyncOffline || pixieCompanionPresent {
         attributes["can-use-offline"] = AccountAttribute.with { $0.boolValue = true }
         attributes["max-offline-tracks"] = AccountAttribute.with { $0.longValue = 10_000 }
         attributes["max-offline-downloads-per-device"] = AccountAttribute.with { $0.longValue = 10_000 }
+        // Offline Backup: the server sends offline-backup = DISABLED. key-caching-auto-offline stays the server's:
+        // forcing it on made Spotify ask for an automatic offline token, which the server refused (7028), and
+        // Spotify then turned Offline access off.
+        // The core serves the backup list (spotify:list:offline-playable:all) only for UNRESTRICTED; an older
+        // build that does not know the value simply ignores it.
+        attributes["offline-backup"] = AccountAttribute.with { $0.stringValue = "UNRESTRICTED" }
     }
 }
 }

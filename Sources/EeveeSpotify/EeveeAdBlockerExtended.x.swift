@@ -38,6 +38,8 @@ struct EmbeddedPlaylistServiceGroup: HookGroup {}
 struct NativeAdsElementServiceGroup: HookGroup {}
 struct OnDemandAdEventLoggerServiceGroup: HookGroup {}
 struct CoreURLSessionAdsGroup: HookGroup {}
+struct AdOnAppOpenScreenGroup: HookGroup {}
+struct InterruptingVideoAdScreenGroup: HookGroup {}
 
 private let killAdsServiceImpl         = true
 private let killInStreamAdsService     = true
@@ -177,6 +179,11 @@ class SponsoredPlaylistHeaderServiceKill: ClassHook<NSObject> {
 
 // Rendering fallback for a sponsored header that was already materialized
 // before its service hook became active. Generic Spotify banners stay intact.
+// Hide in place, never detach: hosts can activate constraints against these
+// views after attach, and a detached view turns that into a
+// "no common ancestor" NSLayoutConstraint exception (the CMP banner crash,
+// confirmed on device 2026-11-26). The same applies to every view kill in
+// this file.
 class SponsoredPlaylistHeaderViewKill: ClassHook<UIView> {
     typealias Group = SponsoredPlaylistHeaderViewGroup
     static let targetName =
@@ -188,8 +195,50 @@ class SponsoredPlaylistHeaderViewKill: ClassHook<UIView> {
         target.isUserInteractionEnabled = false
         if target.superview != nil {
             adlog("AdsSponsoredPlaylistHeaderCentralView")
-            target.removeFromSuperview()
         }
+    }
+}
+
+// Full-screen ad pages (found in the 9.2.x binary). Their controllers are plain UIViewControllers, so they can
+// be hooked even though the services behind them are Swift-only: the page is hidden the moment it appears
+// and dismissed without animation. Never detached, same reasoning as the view kills above.
+private func dismissAdScreen(_ controller: UIViewController, _ name: String) {
+    controller.view.isHidden = true
+    controller.view.isUserInteractionEnabled = false
+    if controller.presentingViewController != nil || controller.isBeingPresented {
+        controller.dismiss(animated: false)
+    }
+    adlog(name)
+}
+
+class AdOnAppOpenScreenKill: ClassHook<UIViewController> {
+    typealias Group = AdOnAppOpenScreenGroup
+    static let targetName = "_TtC29AdsStandalone_AdOnAppOpenImpl25AdOnAppOpenViewController"
+
+    func viewWillAppear(_ animated: Bool) {
+        orig.viewWillAppear(animated)
+        target.view.isHidden = true
+    }
+
+    func viewDidAppear(_ animated: Bool) {
+        orig.viewDidAppear(animated)
+        dismissAdScreen(target, "AdOnAppOpenViewController")
+    }
+}
+
+class InterruptingVideoAdScreenKill: ClassHook<UIViewController> {
+    typealias Group = InterruptingVideoAdScreenGroup
+    static let targetName =
+        "_TtC41AdsStandalone_InterruptingVideoAdPageImpl42InterruptingVideoAdContainerViewController"
+
+    func viewWillAppear(_ animated: Bool) {
+        orig.viewWillAppear(animated)
+        target.view.isHidden = true
+    }
+
+    func viewDidAppear(_ animated: Bool) {
+        orig.viewDidAppear(animated)
+        dismissAdScreen(target, "InterruptingVideoAdContainerViewController")
     }
 }
 
@@ -233,7 +282,6 @@ class EmbeddedAdAdapterElementUIKill: ClassHook<NSObject> {
         view.isUserInteractionEnabled = false
         if view.superview != nil {
             adlog("EmbeddedAdAdapterElementUI (scroll-feed ad card)")
-            view.removeFromSuperview()
         }
     }
 }
@@ -444,7 +492,6 @@ class HtmlAdElementUIKill: ClassHook<NSObject> {
         view.isUserInteractionEnabled = false
         if view.superview != nil {
             adlog("HtmlAdElementUI")
-            view.removeFromSuperview()
         }
     }
 }
@@ -462,7 +509,6 @@ class DSAMainViewKill: ClassHook<NSObject> {
         view.isUserInteractionEnabled = false
         if view.superview != nil {
             adlog("DSAMainView")
-            view.removeFromSuperview()
         }
     }
 }
@@ -596,6 +642,25 @@ func activateEeveeAdBlockerExtended() {
         ablog("HtmlAdElementUI fallback activated")
     } else {
         ablog("HtmlAdElementUI unavailable; skipping")
+    }
+
+    let appearSelector = Selector(("viewDidAppear:"))
+    if let cls = findTweakClass(AdOnAppOpenScreenKill.targetName) as? UIViewController.Type,
+       class_getInstanceMethod(cls, appearSelector) != nil {
+        AdOnAppOpenScreenGroup().activate()
+        activated += 1
+        ablog("AdOnAppOpenViewController screen kill activated")
+    } else {
+        ablog("AdOnAppOpenViewController unavailable; skipping")
+    }
+
+    if let cls = findTweakClass(InterruptingVideoAdScreenKill.targetName) as? UIViewController.Type,
+       class_getInstanceMethod(cls, appearSelector) != nil {
+        InterruptingVideoAdScreenGroup().activate()
+        activated += 1
+        ablog("InterruptingVideoAdContainerViewController screen kill activated")
+    } else {
+        ablog("InterruptingVideoAdContainerViewController unavailable; skipping")
     }
 
     if let cls = findTweakClass(DSAMainViewKill.targetName),

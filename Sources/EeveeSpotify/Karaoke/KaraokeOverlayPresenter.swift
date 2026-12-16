@@ -12,7 +12,7 @@ final class KaraokeOverlayPresenter {
 
     static func present() {
         guard !isPresented else { return }
-        guard UserDefaults.karaokeOptions.enabled, UserDefaults.lyricsSource.supportsCustomLyricsView else {
+        guard UserDefaults.karaokeOptions.enabled, UserDefaults.customLyricsViewSourceAllowed else {
             writeDebugLog("[Karaoke] present() skipped: custom lyrics view disabled in settings or unsupported by the lyrics source")
             return
         }
@@ -50,16 +50,18 @@ final class KaraokeOverlayPresenter {
     /// whatever decides whether to show a "Karaoke" button at all) should
     /// check this rather than always presenting and risking a no-op.
     static func isAvailableForCurrentTrack() -> Bool {
-        guard UserDefaults.karaokeOptions.enabled, UserDefaults.lyricsSource.supportsCustomLyricsView else { return false }
+        guard UserDefaults.karaokeOptions.enabled, UserDefaults.customLyricsViewSourceAllowed else { return false }
         guard let trackId = KaraokePlaybackTracker.shared.currentTrackId() else { return false }
         return KaraokeLyricsStore.shared.lyrics(forTrackId: trackId) != nil
     }
 
-    /// Walks from WindowHelper's captured-at-launch root view controller
-    /// (NOT a fresh `UIApplication.shared...windows` lookup) down to
-    /// whatever's actually topmost right now.
+    /// Walks from WindowHelper's root view controller (resolved fresh on
+    /// every access, so a rebuilt scene is picked up) down to whatever's
+    /// actually topmost right now.
     private static func topVC() -> UIViewController? {
-        var top = WindowHelper.shared.rootViewController
+        guard var top = WindowHelper.shared.rootViewController else {
+            return nil
+        }
         while let presented = top.presentedViewController {
             top = presented
         }

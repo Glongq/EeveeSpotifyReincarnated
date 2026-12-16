@@ -25,6 +25,9 @@ struct KaraokeLyricsView: View {
                         .id(model.trackId)
                 }
                 closeButton
+                if model.lyrics != nil, UserDefaults.lyricsTimingEnabled {
+                    timingOffsetControls
+                }
             }
         }
         .preferredColorScheme(.dark)
@@ -32,7 +35,11 @@ struct KaraokeLyricsView: View {
 
     private func content(lyrics: KaraokeLyricsDto, layouts: [KaraokeLineLayout], screenWidth: CGFloat) -> some View {
         TimelineView(.periodic(from: .now, by: 1.0 / 30.0)) { _ in
-            let currentMs = KaraokePlaybackTracker.shared.currentPositionMs()
+            // The user's timing correction shifts the position this view
+            // compares line timestamps against, instead of rewriting the
+            // stored lyrics: a positive offset therefore shows every line
+            // later, and overlay adjustments take effect on the next frame.
+            let currentMs = KaraokePlaybackTracker.shared.currentPositionMs() - model.timingOffsetMs
 
             KaraokeScrollingLines(
                 lyrics: lyrics,
@@ -53,6 +60,42 @@ struct KaraokeLyricsView: View {
             }
         }
         return nil
+    }
+
+    /// Per-track lyrics timing correction: step the current song's lyrics
+    /// ±0.1 s at a time while watching them, or clear the song's own value.
+    /// The label shows the correction in effect (global + this track's).
+    @ViewBuilder private var timingOffsetControls: some View {
+        if model.trackId != nil {
+            VStack {
+                Spacer()
+
+                HStack(spacing: 14) {
+                    Button { model.adjustTimingOffset(by: -100) } label: {
+                        Text("−0.1s")
+                    }
+
+                    Text(LyricsTimingOffsets.format(model.timingOffsetMs))
+                        .frame(minWidth: 52)
+
+                    Button { model.adjustTimingOffset(by: 100) } label: {
+                        Text("+0.1s")
+                    }
+
+                    if model.trackTimingOffsetMs != 0 {
+                        Button { model.resetTimingOffset() } label: {
+                            Image(systemName: "arrow.counterclockwise")
+                        }
+                    }
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(.white.opacity(0.9))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .background(Capsule().fill(Color.white.opacity(0.12)))
+                .padding(.bottom, 34)
+            }
+        }
     }
 
     @ViewBuilder private var closeButtonBackground: some View {
@@ -87,19 +130,30 @@ private struct KaraokeScrollingLines: View {
 
     private let horizontalPadding: CGFloat = 24
 
+    private func lineMs(for index: Int) -> Int {
+        guard let active = activeLineIndex else { return -1 }
+        if index == active { return currentMs }
+        return index < active ? Int.max / 2 : -1
+    }
+
     var body: some View {
         let alignment = options.textAlignment.horizontalAlignment
         let flip: CGFloat = options.reversedDirection ? -1 : 1
 
         ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
-                VStack(alignment: alignment, spacing: 28) {
+                // Lazy: only the rows near the screen are built, instead of every line of the song.
+                LazyVStack(alignment: alignment, spacing: 28) {
                     Spacer().frame(height: 80)
 
                     ForEach(Array(layouts.enumerated()), id: \.offset) { index, layout in
                         KaraokeLineView(
                             layout: layout,
-                            currentMs: currentMs,
+                            // Only the line being sung needs the live position. The others get a constant
+                            // (before / after the whole line), so SwiftUI sees unchanged input and does not
+                            // redraw them on every frame.
+                            currentMs: lineMs(for: index),
+
                             isActiveLine: index == activeLineIndex,
                             availableWidth: max(0, screenWidth - horizontalPadding * 2),
                             alignment: alignment

@@ -1,3 +1,4 @@
+#import "SAPLog.h"
 #import "JournalPrivate.h"
 
 static void sampleQuota(void) {
@@ -35,7 +36,7 @@ static void sendReadAttempt(SAPJournalRead *operation);
 static void readTimedOut(SAPJournalRead *operation, NSUInteger attempt, NSString *reason) {
     if(SAPJournalStateStorage.outstanding[operation.identifier]!=operation || operation.attempt!=attempt)return;
     releaseRead(operation,YES);
-    SAPJournalNoteCallIssue(operation.method,operation.verificationURI,attempt?@"bridge":@"preferred",reason);
+    SAPJournalNoteCallIssue(operation.method,operation.verificationURI,attempt?@"retry":@"preferred",reason);
     SAPJournalWriterLog(@"silent", @"id=%@ %@ bytes=%lu attempt=%lu %@", operation.identifier,operation.method,
         (unsigned long)operation.payload.length,(unsigned long)attempt+1,reason);
     if(attempt<3) { operation.attempt++;sendReadAttempt(operation);return; }
@@ -52,7 +53,7 @@ static void readTimedOut(SAPJournalRead *operation, NSUInteger attempt, NSString
 static void sendReadAttempt(SAPJournalRead *operation) {
     NSUInteger attempt=operation.attempt;operation.sentAt=rightNow();
     SAPJournalWriterLog(@"call", @"id=%@ %@ sent bytes=%lu route=%@",operation.identifier,operation.method,
-        (unsigned long)operation.payload.length,attempt?@"bridge":@"preferred");
+        (unsigned long)operation.payload.length,attempt?@"retry":@"preferred");
     id lifetime=nil;
     @try {
         lifetime=SAPJournalStateStorage.caller(operation.method,operation.payload,NO,attempt,^(NSData *data){
@@ -64,8 +65,8 @@ static void sendReadAttempt(SAPJournalRead *operation) {
                 os_unfair_lock_lock(&SAPJournalStateStorage.lock);[SAPJournalStateStorage.outstanding removeObjectForKey:operation.identifier];os_unfair_lock_unlock(&SAPJournalStateStorage.lock);
                 releaseRead(operation,NO);
                 SAPJournalWriterLog(@"reply", @"id=%@ %@ bytes=%lu route=%@",operation.identifier,operation.method,
-                    (unsigned long)data.length,attempt?@"bridge":@"preferred");
-                SAPJournalDecodeCall(operation.method,operation.payload,data,attempt?@"probe:bridge":@"probe:preferred");
+                    (unsigned long)data.length,attempt?@"retry":@"preferred");
+                SAPJournalDecodeCall(operation.method,operation.payload,data,attempt?@"probe:retry":@"probe:preferred");
                 void (^completion)(NSDictionary *)=operation.verification;operation.verification=nil;
                 if(completion) {
                     NSDictionary *result=nil;
@@ -262,7 +263,7 @@ void SAPJournalBeginSession(NSString *reason, NSString *entity) {
         @"last_activity": stamp(moment) ?: @0, @"started_absolute": @(moment)} mutableCopy];
     if (entity.length) started[@"entity"] = entity;
     os_unfair_lock_lock(&SAPJournalStateStorage.lock); SAPJournalStateStorage.session = started; os_unfair_lock_unlock(&SAPJournalStateStorage.lock);
-    NSLog(@"[SpotifyAudioProbe] download session started (%@%@%@)", reason ?: @"", entity.length ? @", " : @"", entity ?: @"");
+    SAPLog(@"[Pixie] download session started (%@%@%@)", reason ?: @"", entity.length ? @", " : @"", entity ?: @"");
     SAPJournalWriterLog(@"session", @"started reason=%@ entity=%@ tracked=%lu", reason ?: @"", entity ?: @"-", (unsigned long)SAPJournalStateStorage.tracks.count);
     SAPNativeErrorLogSetActive(YES);
     NSUInteger traceSession=++SAPJournalStateStorage.playerTraceSessionGeneration;
@@ -302,7 +303,7 @@ void SAPJournalEndSessionIfIdle(void) {
     [SAPJournalStateStorage.session removeObjectForKey:@"started_absolute"];
     [SAPJournalStateStorage.sessionHistory addObject:[SAPJournalStateStorage.session copy]]; trimEvents(SAPJournalStateStorage.sessionHistory, 4);
     os_unfair_lock_unlock(&SAPJournalStateStorage.lock);
-    NSLog(@"[SpotifyAudioProbe] download session finished: %@", counts);
+    SAPLog(@"[Pixie] download session finished: %@", counts);
     SAPJournalWriterLog(@"session", @"finished after %@s counts=%@", SAPJournalStateStorage.session[@"duration_seconds"], counts);
     os_unfair_lock_lock(&SAPJournalStateStorage.lock); SAPJournalStateStorage.session = nil; os_unfair_lock_unlock(&SAPJournalStateStorage.lock);
     SAPJournalStopPolling(); SAPJournalCancelLifetimes();
@@ -351,7 +352,7 @@ void SAPJournalRefresh(NSString *reason) {
         SAPJournalStateStorage.lastRefresh = moment;
         SAPJournalBeginSession(reason?:@"manual refresh",nil);
         refreshSnapshots(); refreshContexts(); refreshItems();sampleQuota();
-        if (reason.length) { NSLog(@"[SpotifyAudioProbe] journal refresh (%@)", reason); SAPJournalWriterLog(@"refresh", @"%@", reason); }
+        if (reason.length) { SAPLog(@"[Pixie] journal refresh (%@)", reason); SAPJournalWriterLog(@"refresh", @"%@", reason); }
     });
 }
 

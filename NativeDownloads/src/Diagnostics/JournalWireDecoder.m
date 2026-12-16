@@ -1,3 +1,4 @@
+#import "SAPLog.h"
 #import "JournalPrivate.h"
 
 // --- разбор трафика сервиса Offline --------------------------------------
@@ -57,7 +58,7 @@ static void noteDownloadRequest(NSString *method, NSArray *request, NSString *so
     if ([method isEqual:@"AddDownload"]) { record->addRequests++; record->requestedAt = moment; }
     else record->removeRequests++;
     os_unfair_lock_unlock(&SAPJournalStateStorage.lock);
-    NSLog(@"[SpotifyAudioProbe] %@ %@ (%@)", method, shortIdentifier(uri), source ?: @"");
+    SAPLog(@"[Pixie] %@ %@ (%@)", method, shortIdentifier(uri), source ?: @"");
     SAPJournalWriterLog(@"request", @"%@ %@ source=%@", method, shortIdentifier(uri), source ?: @"");
 }
 static void noteDownloadResponse(NSString *method, NSArray *request, NSArray *response) {
@@ -69,7 +70,7 @@ static void noteDownloadResponse(NSString *method, NSArray *request, NSArray *re
     if ([method isEqual:@"AddDownload"]) record->requestError = @(code);
     os_unfair_lock_unlock(&SAPJournalStateStorage.lock);
     SAPJournalWriterLog(code ? @"rejected" : @"accepted", @"%@ %@ -> %@ (%llu)", method, shortIdentifier(uri), SAPJournalErrorName(code), (unsigned long long)code);
-    if (code) NSLog(@"[SpotifyAudioProbe] %@ %@ rejected: %@ (%llu)", method, shortIdentifier(uri), SAPJournalErrorName(code), (unsigned long long)code);
+    if (code) SAPLog(@"[Pixie] %@ %@ rejected: %@ (%llu)", method, shortIdentifier(uri), SAPJournalErrorName(code), (unsigned long long)code);
 }
 static void noteContexts(NSArray *response, NSString *source) {
     for (NSArray *info in SAPJournalSubMessages(response, 1)) {
@@ -217,7 +218,8 @@ void SAPJournalObserveCall(NSString *method, NSData *request, NSData *response, 
     if(!SAPDiagnosticsEnabled())return;
     if (![method isKindOfClass:NSString.class] || method.length > 64) return;
     if (response && ![response isKindOfClass:NSData.class]) return;
-    if(!SAPTraceRepeatedProgressPayload(@"observation",method,SAPTraceCurrentOperation(),response))
+    // The RPC trace already wrote this reply, with the same decoding, under the same operation.
+    if(!SAPTraceObservationCoveredByReply()&&!SAPTraceRepeatedProgressPayload(@"observation",method,SAPTraceCurrentOperation(),response))
     SAP_TRACE("offline_observation","response_decoded_at_journal_boundary",SAPTraceCurrentOperation(),@{@"method":method,@"source":source?:@"unknown",
         @"response":SAPTraceWireSummary(@"spotify.offline_esperanto.proto.Offline",method,response,YES),@"rpc_parent_link":SAPTraceCurrentOperation()?@"callback_context":@"unavailable"});
     NSString *copiedMethod = [method copy], *copiedSource = [source copy];
@@ -227,7 +229,7 @@ void SAPJournalObserveCall(NSString *method, NSData *request, NSData *response, 
         if(!SAPDiagnosticsEnabled())return;
         @try { SAPJournalDecodeCall(copiedMethod, copiedRequest, copiedResponse, copiedSource); }
         @catch (NSException *exception) {
-            NSLog(@"[SpotifyAudioProbe] journal decode failed for %@: %@", copiedMethod, exception.name);
+            SAPLog(@"[Pixie] journal decode failed for %@: %@", copiedMethod, exception.name);
             SAPJournalWriterLog(@"decode", @"%@ failed: %@", copiedMethod, exception.name);
         }
         SAPJournalEndSessionIfIdle();
