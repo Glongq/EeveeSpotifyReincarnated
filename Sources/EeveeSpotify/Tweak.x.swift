@@ -28,6 +28,7 @@ func exitApplication() {
 
 // Split so bootstrap patching survives UI hooks breaking on a given Spotify build.
 struct PremiumBootstrapGroup: HookGroup { }
+struct SpotifySessionResponsesGroup: HookGroup { }
 struct PremiumUIHooksGroup: HookGroup { }
 
 struct BasePremiumPatchingGroup: HookGroup { }
@@ -57,6 +58,7 @@ func activatePremiumPatchingGroup() {
     }
     else if EeveeSpotify.hookTarget == .v91 {
         NonIOS14PremiumPatchingGroup().activate()
+        activateStatefulPlayerCaptureIfAvailable()
         activateV91ServerSidedReminderIfAvailable()
         // Removed in 9.1.28; hooking a missing method is fatal.
         let trackRowsSel = Selector(("initWithViewURI:onDemandSet:onDemandTrialService:trackRowsEnabled:productState:"))
@@ -66,6 +68,7 @@ func activatePremiumPatchingGroup() {
     }
     else {
         NonIOS14PremiumPatchingGroup().activate()
+        activateStatefulPlayerCaptureIfAvailable()
         
         if EeveeSpotify.hookTarget == .lastAvailableiOS15 {
             IOS14And15PremiumPatchingGroup().activate()
@@ -189,7 +192,7 @@ private let pixieStartupLog: Void = {
 }()
 
 struct EeveeSpotify: Tweak {
-    static let version = "7.5.0"
+    static let version = "7.5.1"
     static let buildNumber = "1"
     static let spotifyVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
     static let repoSlug = GeneratedConfig.repoSlug
@@ -222,8 +225,6 @@ struct EeveeSpotify: Tweak {
             return
         }
 
-        RetiredLyricsSession.install()
-
         // Local-only premium force; independent of patching, so premium UI survives everything else being off.
         activateEeveePremiumForce()
 
@@ -236,6 +237,7 @@ struct EeveeSpotify: Tweak {
         activateLiquidGlass()
         activatePlayerGestures()
         activatePlayerHaptics()
+        activateSpeedPitch()
         activateHomeDeclutter()
         activateGlassCustomTabs()
         activateHomeGradient()
@@ -248,6 +250,22 @@ struct EeveeSpotify: Tweak {
         HideJam.activate()
         NativeOfflineLyrics.shared.start()
         EeveeOfflineLyricsDownloader.shared.start()
+        if UserDefaults.experimentsOptions.showInstagramDestination {
+            RemoteFlags.shared.force(InstagramShareFlags.all, by: "Instagram")
+        }
+        if pixieCompanionPresent {
+            // The server may hide Offline Backup's switch (Settings → Offline access). Only the row is shown,
+            // the switch stays the user's.
+            RemoteFlags.shared.force(["ios-feature-settings.enable_offline_listening_toggle": true], by: "Pixie")
+            // Spotify's own "Manage downloads" (album/playlist "..." menu → devices screen) sends the native
+            // AddDownload/RemoveDownload with a device, so Pixie needs nothing extra once the entry is shown.
+            // Flags only: a Spotify build without them reads none of these keys and nothing changes.
+            RemoteFlags.shared.force([
+                "ios-feature-remotedownloads-ui.enable_remote_downloads": true,
+                "ios-feature-remotedownloads-offline2.enable_manager": true,
+                "ios-feature-remotedownloads-offline2.enable_all_devices": true,
+            ], by: "Pixie remote downloads")
+        }
         activateRemoteFlags()
         activateRatingPromptBlock()
 
@@ -324,6 +342,10 @@ struct EeveeSpotify: Tweak {
                 activateV91ServerSidedReminderIfAvailable()
             }
 
+            if HomeFeedResponses.originalHooksEnabled || HomeFeedResponses.enabled {
+                SpotifySessionResponsesGroup().activate()
+            }
+
             let lyricsEnabled = UserDefaults.lyricsSource.isReplacingLyrics
 
             if lyricsEnabled {
@@ -364,6 +386,18 @@ struct EeveeSpotify: Tweak {
                     writeDebugLog("[INIT] Skipped NativeLyricsAvailabilityGroup (native offline lyrics inactive or SPTPlayerTrack metadata/URI missing)")
                 }
 
+                // Force has_lyrics in track metadata so the client also
+                // requests lyrics for tracks Spotify has none for — without
+                // the request there is nothing for the hooks above to
+                // replace. Inside the lyricsEnabled gate, so the default
+                // (notReplaced) source leaves track metadata untouched.
+                if let cls = NSClassFromString("SPTPlayerTrack"),
+                   class_getInstanceMethod(cls, NSSelectorFromString("metadata")) != nil {
+                    LyricsAvailabilityGroup().activate()
+                } else {
+                    writeDebugLog("[INIT] Skipped LyricsAvailabilityGroup (SPTPlayerTrack or metadata missing)")
+                }
+
             }
 
             if let cls = NSClassFromString("ProfileSettingsSection"),
@@ -401,7 +435,9 @@ struct EeveeSpotify: Tweak {
             return
         }
 
-        if UserDefaults.experimentsOptions.showInstagramDestination {
+        // The legacy hooks only exist before Spotify 9.2.
+        if UserDefaults.experimentsOptions.showInstagramDestination,
+           NSClassFromString(SPTSharingSDKHook.targetName) != nil {
             InstgramDestinationGroup().activate()
         }
         

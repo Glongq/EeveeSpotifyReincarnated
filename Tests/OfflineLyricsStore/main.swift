@@ -13,6 +13,7 @@ let options = LyricsOptions(romanization: false, lrclibUrl: "https://example.tes
 let store = OfflineLyricsStore(directory: folder)
 let track = "0123456789ABCDEFGHIJKL"
 let payload = Data([1, 2, 3, 4])
+let replacementPayload = Data([5, 6, 7, 8])
 try store.save(trackId: track, source: 5, options: options, data: payload)
 // Reopen from disk, with no in-memory entries or network access.
 let reopened = OfflineLyricsStore(directory: folder)
@@ -22,13 +23,28 @@ let validatingStore = OfflineLyricsStore(directory: folder, isUsable: { $0.data 
 check(validatingStore.entry(trackId: track, source: 5, options: options) == nil, "invalid saved payload was reused")
 check(validatingStore.fallbackEntry(trackId: track, sources: [5]) == nil, "invalid saved payload was returned as a fallback")
 check(validatingStore.missingTrackIds([track], source: 5, options: options) == [track], "invalid saved payload was not queued for recovery")
-// Files written by earlier builds carry a "karaoke" key; they must still load.
-let legacyURL = folder.appendingPathComponent("5-\(track).json")
-var legacy = try JSONSerialization.jsonObject(with: Data(contentsOf: legacyURL)) as! [String: Any]
-legacy["karaoke"] = ["lines": [], "songWriters": [], "providerCode": "X", "providerName": "Y"]
-try JSONSerialization.data(withJSONObject: legacy).write(to: legacyURL)
-check(OfflineLyricsStore(directory: folder).entry(trackId: track, source: 5, options: options)?.data == payload,
-      "a file from an earlier build with karaoke data no longer loads")
+// The header fields upstream shows are part of every file.
+check(entry?.romanized == false && entry?.fallbackReason == "none", "default header fields were not saved")
+let headerFolder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+defer { try? FileManager.default.removeItem(at: headerFolder) }
+check(try OfflineLyricsStore(directory: headerFolder).save(trackId: track, source: 3, options: options, data: payload,
+    romanized: true, fallbackReason: "noSuchSong"), "header fields could not be saved")
+let headerEntry = OfflineLyricsStore(directory: headerFolder).entry(trackId: track, source: 3, options: options)
+check(headerEntry?.romanized == true && headerEntry?.fallbackReason == "noSuchSong", "header fields did not survive reopening")
+// An instrumental is saved without lines: an empty payload is a saved text.
+check(try OfflineLyricsStore(directory: headerFolder).save(trackId: "instrumental", source: 3, options: options, data: Data()),
+      "an instrumental could not be saved")
+check(OfflineLyricsStore(directory: headerFolder).entry(trackId: "instrumental", source: 3, options: options)?.data == Data(),
+      "an instrumental did not survive reopening")
+// A file without the header fields (an earlier build) is not a saved text: it is downloaded again.
+let oldURL = headerFolder.appendingPathComponent("3-\(track).json")
+var old = try JSONSerialization.jsonObject(with: Data(contentsOf: oldURL)) as! [String: Any]
+old["romanized"] = nil
+old["fallbackReason"] = nil
+try JSONSerialization.data(withJSONObject: old).write(to: oldURL)
+let withOldFile = OfflineLyricsStore(directory: headerFolder)
+check(withOldFile.entry(trackId: track, source: 3, options: options) == nil, "a file without header fields was used")
+check(withOldFile.missingTrackIds([track], source: 3, options: options) == [track], "a file without header fields was not downloaded again")
 check(reopened.entry(trackId: track, source: 1, options: options) == nil, "wrong provider reused")
 var changed = options
 changed.romanization = true
@@ -75,6 +91,23 @@ check(afterRemoval.files == afterReplacement.files - 2 && afterRemoval.tracks ==
 check(store.entry(trackId: track, source: 1, options: options) == nil, "alternate provider survived removal")
 check(store.missingTrackIds([track], source: 5, options: options) == [track], "deleted lyrics still disabled the download button")
 check(store.entry(trackId: "track0", source: 5, options: options) != nil, "unrelated song was removed")
+// Removed files are deleted in the background: until then they read as missing,
+// and a file saved again meanwhile is kept.
+let deferredFolder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+defer { try? FileManager.default.removeItem(at: deferredFolder) }
+let deferred = OfflineLyricsStore(directory: deferredFolder)
+try deferred.save(trackId: "gone", source: 5, options: options, data: payload)
+try deferred.save(trackId: "back", source: 5, options: options, data: payload)
+try deferred.remove(trackIds: ["gone", "back"])
+check(deferred.entry(trackId: "gone", source: 5, options: options) == nil, "a removed file was read before its deletion")
+check(!deferred.savedTrackIds().contains("gone"), "a removed file was still listed")
+try deferred.allowDownloads(trackIds: ["back"])
+check(try deferred.save(trackId: "back", source: 5, options: options, data: replacementPayload), "a re-download was not saved")
+let gonePath = deferredFolder.appendingPathComponent("5-gone.json").path
+for _ in 0..<200 where FileManager.default.fileExists(atPath: gonePath) { Thread.sleep(forTimeInterval: 0.01) }
+check(!FileManager.default.fileExists(atPath: gonePath), "a removed file was never deleted")
+check(OfflineLyricsStore(directory: deferredFolder).entry(trackId: "back", source: 5, options: options)?.data == replacementPayload,
+      "the background deletion removed a file saved again")
 check(!store.isCurrent(oldRevision, trackId: track), "deletion did not invalidate old work")
 let staleSave = try store.save(trackId: track, source: 5, options: options, data: payload, revision: oldRevision)
 check(!staleSave, "in-flight download resurrected deleted lyrics")
@@ -106,4 +139,20 @@ check(OfflineLyricsStore(directory: folder).automaticallyRetryableTrackIds([trac
 try store.downloadsSeen(trackIds: [track])
 check(OfflineLyricsStore(directory: folder).automaticallyRetryableTrackIds([track]).isEmpty,
       "seeing a still-downloaded track undid Delete saved lyrics")
+// Word timing rides along in the same file and does not change the native payload.
+let timed = KaraokeLyricsDto(lines: [KaraokeLineDto(syllables: [
+    KaraokeSyllableDto(text: "Hel", startMs: 1000, endMs: 1200, isPartOfWord: true),
+    KaraokeSyllableDto(text: "lo", startMs: 1200, endMs: 1500, isPartOfWord: false)],
+    startMs: 1000, endMs: 1500)], songWriters: ["W"], providerCode: "spicy")
+let timedFolder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+defer { try? FileManager.default.removeItem(at: timedFolder) }
+check(try OfflineLyricsStore(directory: timedFolder).save(trackId: track, source: 5, options: options, data: payload,
+    karaoke: JSONEncoder().encode(timed)), "lyrics with word timing were not saved")
+let timedEntry = OfflineLyricsStore(directory: timedFolder).entry(trackId: track, source: 5, options: options)
+let decoded = timedEntry?.karaoke.flatMap { try? JSONDecoder().decode(KaraokeLyricsDto.self, from: $0) }
+check(timedEntry?.data == payload, "word timing changed the native lyrics payload")
+check(decoded?.lines.first?.syllables.map(\.text) == ["Hel", "lo"] && decoded?.lines.first?.syllables.last?.endMs == 1500
+      && decoded?.songWriters == ["W"], "word timing did not survive reopening")
+check(OfflineLyricsStore(directory: folder).entry(trackId: secondTrack, source: 5, options: options)?.karaoke == nil,
+      "a file without word timing reported some")
 print("OfflineLyricsStore tests passed")

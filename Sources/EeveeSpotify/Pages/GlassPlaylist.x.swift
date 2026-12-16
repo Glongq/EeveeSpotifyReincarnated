@@ -43,7 +43,8 @@ enum GlassPlaylist {
     }
 
     static func style(_ root: UIView) {
-        if root.backgroundColor != .black { root.backgroundColor = .black }
+        let bg: UIColor = Theme.isLight ? .white : .black
+        if root.backgroundColor != bg { root.backgroundColor = bg }
         guard let header = header(in: root) else { return }
         let options = Self.options
 
@@ -85,7 +86,7 @@ enum GlassPlaylist {
 
         let sort = PageLookup.find("Components.Header.UI.Toolbar.ButtonContainer", in: header)
         sort.map { GlassFindField.style($0) }
-        let row = actionRow(host: root, controls: header, scroll: list(in: root))
+        let row = actionRow(host: root, controls: header, scroll: list(in: root), hidesDownload: LocalPlaylistDownload.hidesButton)
         if !logged {
             logged = true
             eeveeLog("[EeveeSpotify][Glass] Playlist header styled, sort %@, action row %@", sort != nil ? "glass" : "absent", row ? "on" : "MISSING")
@@ -194,7 +195,8 @@ extension GlassPlaylist {
         return found
     }
 
-    static func actionRow(host: UIView, controls: UIView, scroll: UIScrollView? = nil, preservePreviewLayout: Bool = false) -> Bool {
+    static func actionRow(host: UIView, controls: UIView, scroll: UIScrollView? = nil, preservePreviewLayout: Bool = false,
+                          hidesDownload: Bool = false) -> Bool {
         let cached = objc_getAssociatedObject(host, &rowKey) as? PlaylistActionRow
         func source(_ identifier: String, previous: UIView?) -> UIView? {
             if let found = PageLookup.find(identifier, in: controls) { return found }
@@ -219,7 +221,10 @@ extension GlassPlaylist {
             objc_setAssociatedObject(host, &rowKey, row, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
             return row
         }()
-        let download = PlaylistDownloadControl.resolve(in: controls)
+        let nativeDownload = PlaylistDownloadControl.resolve(in: controls)
+        // Hidden by the Miscellaneous setting: Spotify's control is left in its own row and vanishes like the others.
+        if hidesDownload, let nativeDownload, let holder = holder(of: nativeDownload) { PlayerDeclutter.vanish(holder) }
+        let download = hidesDownload ? nil : nativeDownload
         let explore = row.sourceRoot === controls && row.hosts(row.explore) ? row.explore : PageLookup.find("Components.UI.WatchFeedEntityExplorerButton", in: controls)
         if row.superview !== host || host.subviews.last !== row { host.addSubview(row) }
         row.bindNative(download: download, preview: explore, root: controls, preservePreviewLayout: preservePreviewLayout)
@@ -336,8 +341,13 @@ enum PlaylistListPaint {
     private final class Mark {
         weak var content: UIView?
         let inset: CGFloat?
+        let settled: Bool
         let time = CACurrentMediaTime()
-        init(_ content: UIView?, inset: CGFloat? = nil) { self.content = content; self.inset = inset }
+        init(_ content: UIView?, inset: CGFloat? = nil, settled: Bool = false) {
+            self.content = content
+            self.inset = inset
+            self.settled = settled
+        }
     }
 
     private static func cellContent(of cell: UIView) -> UIView? {
@@ -347,8 +357,10 @@ enum PlaylistListPaint {
 
     // Track rows only: playlist rows start their text after the artwork, album rows at the edge.
     private static func dividerInset(of cell: UIView, content: UIView?) -> CGFloat? {
-        if let mark = objc_getAssociatedObject(cell, &insetKey) as? Mark, mark.content === content,
-           mark.inset != nil || CACurrentMediaTime() - mark.time < 1 {
+        let prevMark = objc_getAssociatedObject(cell, &insetKey) as? Mark
+        let now = CACurrentMediaTime()
+        if let mark = prevMark, mark.content === content, content != nil,
+           mark.inset != nil || mark.settled || now - mark.time < 0.45 {
             return mark.inset
         }
         guard cell.bounds.height > 0 else { return nil }
@@ -360,12 +372,15 @@ enum PlaylistListPaint {
         } else {
             inset = nil
         }
-        objc_setAssociatedObject(cell, &insetKey, Mark(content, inset: inset), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        let settled = (inset != nil) || (prevMark != nil && prevMark?.content === content && now - (prevMark?.time ?? now) >= 0.45)
+        objc_setAssociatedObject(cell, &insetKey, Mark(content, inset: inset, settled: settled), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         return inset
     }
 
     static func clear(_ list: UIScrollView) {
-        if list.backgroundColor != .black { list.backgroundColor = .black }
+        let bg: UIColor = Theme.isLight ? .white : .black
+        if list.backgroundColor != bg { list.backgroundColor = bg }
+        let dividerColor = Theme.isLight ? UIColor(white: 0, alpha: 0.08) : UIColor(white: 1, alpha: 0.1)
         let dividers = GlassPlaylist.options.dividers
         for cell in list.subviews {
             let content = cellContent(of: cell)
@@ -380,17 +395,18 @@ enum PlaylistListPaint {
             }
             let divider = line ?? {
                 let divider = UIView()
-                divider.backgroundColor = UIColor(white: 1, alpha: 0.1)
                 divider.isUserInteractionEnabled = false
                 cell.addSubview(divider)
                 objc_setAssociatedObject(cell, &dividerKey, divider, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
                 return divider
             }()
+            if divider.backgroundColor != dividerColor { divider.backgroundColor = dividerColor }
             divider.isHidden = false
             let frame = CGRect(x: inset, y: cell.bounds.height - 0.5, width: cell.bounds.width - inset - 16, height: 0.5)
             if divider.frame != frame { divider.frame = frame }
         }
         for cell in list.subviews where cell.bounds.height > 0 {
+            if !(cell is UICollectionViewCell) && cell is UICollectionReusableView { continue }
             let content = cellContent(of: cell)
             if let content, (objc_getAssociatedObject(cell, &paintedKey) as? Mark)?.content === content { continue }
             objc_setAssociatedObject(cell, &paintedKey, Mark(content), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
@@ -408,13 +424,43 @@ enum PlaylistListPaint {
 
 class PlaylistListHook: ClassHook<UIScrollView> {
     typealias Group = GlassPlaylistGroup
-    static let targetName = "_TtC35ListUXPlatform_FreeTierPlaylistImpl32FTPTouchCancellingCollectionView"
+    // Spotify 9.2.4 renamed the free-tier playlist collection view from
+    // FTPTouchCancellingCollectionView to FTPPlaylistCollectionView. Both are
+    // the playlist's UICollectionView (initWithFrame:collectionViewLayout:
+    // and the touchesShouldCancelInContentView: override carry over —
+    // verified against the 9.2.2 and 9.2.4 binaries), so prefer the new
+    // name and fall back to the old one on 9.2.2 and earlier.
+    static let targetName = classNameFallback(
+        "_TtC35ListUXPlatform_FreeTierPlaylistImpl25FTPPlaylistCollectionView",
+        "_TtC35ListUXPlatform_FreeTierPlaylistImpl32FTPTouchCancellingCollectionView"
+    )
 
     func layoutSubviews() {
         orig.layoutSubviews()
         guard #available(iOS 26.0, *) else { return }
         PlaylistListPaint.meter.measure { PlaylistListPaint.clear(target) }
+        PlaylistFrostRepair.repair(target)
         GlassPlaylist.row(near: target)?.place()
+    }
+}
+
+@available(iOS 26.0, *)
+enum PlaylistFrostRepair {
+    private static var lastNudge: CFTimeInterval = 0
+
+    static func repair(_ list: UIScrollView) {
+        let effect = list.topEdgeEffect
+        guard effect.isHidden else { return }
+        // Pinned means scrolled clearly past the header block.
+        let pinnedOffset = -list.adjustedContentInset.top + 160
+        guard list.contentOffset.y > pinnedOffset else { return }
+
+        let now = CACurrentMediaTime()
+        if now - lastNudge > 0.4 {
+            lastNudge = now
+            list.delegate?.scrollViewDidScroll?(list)
+        }
+        if effect.isHidden { effect.isHidden = false }
     }
 }
 

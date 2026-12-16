@@ -112,10 +112,8 @@ Upstream base commit: `c211189324145d20a032eabc83f886ff8b38798d`.
 
 ## Credits
 
-Native-download development, fork integration, documentation and local builds were
-produced with OpenAI Codex under Glongq's direction. Glongq performed device testing
-and supplied feedback. The upstream EeveeSpotify project retains its original
-authorship, history and GPLv3 licence.
+The upstream EeveeSpotify project retains its original authorship, history and
+GPLv3 licence.
 
 ## Current source revision: UI v7
 

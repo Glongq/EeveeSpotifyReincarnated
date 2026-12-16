@@ -9,6 +9,11 @@ extension String {
     var localized: String { self }
     var strippedTrackTitle: String { components(separatedBy: " (").first ?? self }
     var lyricsNoteIfEmpty: String { isEmpty ? "♪" : self }
+    var range: NSRange { NSRange(startIndex..., in: self) }
+    func removeMatches(_ pattern: String) -> String {
+        try! NSRegularExpression(pattern: pattern)
+            .stringByReplacingMatches(in: self, range: range, withTemplate: "")
+    }
     var isCanBeRomanizedLanguage: Bool { false }
     func firstMatch(_ pattern: String) -> NSTextCheckingResult? {
         try! NSRegularExpression(pattern: pattern).firstMatch(in: self, range: NSRange(startIndex..., in: self))
@@ -22,17 +27,26 @@ extension UserDefaults {
         geniusFallback: false, showFallbackReasons: false, hideOnError: false)
     static let effectiveSpicyLyricsApiKey = "test"
 }
+struct LyricsTranslationDto {
+    var languageCode: String
+    var lines: [String]
+}
+
 struct LyricsDto {
     var lines: [LyricsLineDto]
     var timeSynced: Bool
     var romanization: LyricsRomanizationStatus
     var providerCredit: String?
+    var translation: LyricsTranslationDto? = nil
 }
 
 final class KaraokeLyricsStore {
     static let shared = KaraokeLyricsStore()
     private(set) var publications = 0
     func set(trackId: String, lyrics: KaraokeLyricsDto) { publications += 1 }
+    // Parse-time handoffs are records now, not display publications
+    // (audit2 A-1); the stub counts both as handoffs to the store.
+    func recordParsed(trackId: String, lyrics: KaraokeLyricsDto) { publications += 1 }
 }
 
 final class ProviderFixture: URLProtocol {
@@ -133,4 +147,16 @@ do { _ = try download(spicy, [.http(503, "")]); fatalError("queued accepted") }
 catch let error as LyricsProviderHTTPError { precondition(error.status == 503) }
 do { _ = try download(spicy, [.http(404, "")]); fatalError("missing accepted") } catch LyricsError.noSuchSong {}
 do { _ = try fetch(spicy, [.http(500, "{}")]); fatalError("playback failure changed") } catch LyricsError.noSuchSong {}
+
+// Audit D1: a 429 surfaces as the typed rate-limit error in the
+// playback path too — never as a missing song or a decode failure —
+// so the cascade's cooldowns engage outside downloads. (LRCLIB and
+// LiriQo convert at the same layer — LrclibLyricsRepository.perform
+// plus its getRecord rethrow, and the shared
+// LyricsProviderSupport.perform — but LRCLIB's request count per
+// lookup varies with its IPv4-direct fallback, so it is not
+// fixture-asserted here.)
+do { _ = try fetch(petit, [.http(429, "")]); fatalError("petit 429 accepted") } catch is LyricsRequestLimitError {}
+do { _ = try fetch(genius, [.http(429, "")]); fatalError("genius 429 accepted") } catch is LyricsRequestLimitError {}
+do { _ = try fetch(spicy, [.http(429, "")]); fatalError("spicy 429 accepted") } catch is LyricsRequestLimitError {}
 print("Providers: playback unchanged; downloads read the same text and keep failures apart from missing songs")

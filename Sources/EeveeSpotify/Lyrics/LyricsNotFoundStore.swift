@@ -6,36 +6,30 @@ import Foundation
 /// - tracks whose last attempt failed temporarily (network, HTTP 429/5xx), and a
 ///   provider that refused access (key rejected): both wait a day.
 /// Explicit downloads (the library button, a new album) still ask.
-/// Legacy entries could include HTTP 429, so invalidate them once; the saved lyric
-/// files are unaffected.
 final class LyricsNotFoundStore {
     static let shared = LyricsNotFoundStore(defaults: UserDefaults.container)
     static let retryDelay: TimeInterval = 24 * 60 * 60
+    /// A song a provider has no lyrics for is asked again after a week: providers add songs over time.
+    static let missRetryDelay: TimeInterval = 7 * retryDelay
     private static let sources = [0, 1, 3, 5]
     private let defaults: UserDefaults
     private let lock = NSLock()
-    private let schemaKey = "EeveeLyricsProviderNotFoundSchema"
-    init(defaults: UserDefaults) {
-        self.defaults = defaults
-        let schema = defaults.integer(forKey: schemaKey)
-        if schema < 3 {
-            // Retry Genius misses now that ID lookup is available. Older Spicy
-            // misses may also include responses where lyrics were still queued.
-            for source in schema == 2 ? [0, 5] : [0, 1, 3, 5] {
-                defaults.removeObject(forKey: key(source))
-            }
-        }
-        if schema < 4 {
-            // LRCLIB used to turn transport and decoding errors into permanent misses.
-            defaults.removeObject(forKey: key(1))
-            defaults.set(4, forKey: schemaKey)
-        }
-    }
+    init(defaults: UserDefaults) { self.defaults = defaults }
     private func key(_ source: Int) -> String { "EeveeLyricsProviderNotFound-\(source)" }
     private func retryKey(_ source: Int) -> String { "EeveeLyricsProviderRetryAfter-\(source)" }
     private func refusedKey(_ source: Int) -> String { "EeveeLyricsProviderRefusedUntil-\(source)" }
     private func retries(_ source: Int) -> [String: Double] {
         defaults.dictionary(forKey: retryKey(source)) as? [String: Double] ?? [:]
+    }
+
+    /// Once: earlier versions kept every miss forever, including misses caused by a failed
+    /// metadata lookup or a provider hiccup, so those songs never got lyrics. They are asked again.
+    func migrateDefiniteMisses() {
+        lock.lock(); defer { lock.unlock() }
+        let flag = "EeveeLyricsMissesMigrated-1"
+        guard !defaults.bool(forKey: flag) else { return }
+        for source in Self.sources { defaults.removeObject(forKey: key(source)) }
+        defaults.set(true, forKey: flag)
     }
 
     func resetForLookupOptionsChange() {
@@ -53,23 +47,28 @@ final class LyricsNotFoundStore {
     func record(_ id: String, source: Int) {
         lock.lock(); defer { lock.unlock() }
         var ids = Set(defaults.stringArray(forKey: key(source)) ?? [])
-        if ids.insert(id).inserted { defaults.set(ids.sorted(), forKey: key(source)) }
+        if ids.insert(id).inserted { defaults.set(Array(ids), forKey: key(source)) }
         removeRetry(id, source: source)
     }
     func succeeded(_ id: String, source: Int) {
         lock.lock(); defer { lock.unlock() }
         var ids = Set(defaults.stringArray(forKey: key(source)) ?? [])
-        if ids.remove(id) != nil { defaults.set(ids.sorted(), forKey: key(source)) }
+        if ids.remove(id) != nil { defaults.set(Array(ids), forKey: key(source)) }
         removeRetry(id, source: source)
         defaults.removeObject(forKey: refusedKey(source))
     }
 
     /// A temporary failure: the automatic refresh asks again after `retryDelay`.
-    func retryLater(_ id: String, source: Int, now: Date = Date()) {
+    func retryLater(_ id: String, source: Int, now: Date = Date(), delay: TimeInterval = LyricsNotFoundStore.retryDelay) {
         lock.lock(); defer { lock.unlock() }
         var values = retries(source)
-        values[id] = now.addingTimeInterval(Self.retryDelay).timeIntervalSince1970
+        values[id] = now.addingTimeInterval(delay).timeIntervalSince1970
         defaults.set(values, forKey: retryKey(source))
+    }
+    /// Tracks whose next-day retry is due. Read before `waiting`, which drops them.
+    func due(source: Int, now: Date = Date()) -> Set<String> {
+        lock.lock(); defer { lock.unlock() }
+        return Set(retries(source).filter { $0.value <= now.timeIntervalSince1970 }.keys)
     }
     /// Tracks still waiting for their next-day retry. Expired entries are dropped.
     func waiting(source: Int, now: Date = Date()) -> Set<String> {
@@ -117,7 +116,7 @@ final class LyricsNotFoundStore {
         guard !removed.isEmpty else { return }
         for source in Self.sources {
             let misses = Set(defaults.stringArray(forKey: key(source)) ?? [])
-            if !misses.isDisjoint(with: removed) { defaults.set(misses.subtracting(removed).sorted(), forKey: key(source)) }
+            if !misses.isDisjoint(with: removed) { defaults.set(Array(misses.subtracting(removed)), forKey: key(source)) }
             let values = retries(source)
             let kept = values.filter { !removed.contains($0.key) }
             if kept.count != values.count { defaults.set(kept, forKey: retryKey(source)) }

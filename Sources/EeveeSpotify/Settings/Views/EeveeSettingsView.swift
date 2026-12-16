@@ -59,6 +59,7 @@ struct EeveeSettingsView: View {
             SettingsEntry(key: "patching", icon: "hammer.fill", color: .orange) { AnyView(EeveePatchingSettingsView()) },
             SettingsEntry(key: "lyrics", icon: "quote.bubble.fill", color: .blue) { AnyView(EeveeLyricsSettingsView()) },
             SettingsEntry(key: "sponsorblock", icon: "forward.end.fill", color: .red) { AnyView(SponsorBlockSettingsView()) },
+            SettingsEntry(key: "equalizer", icon: "slider.vertical.3", color: Color(hex: "#BF5AF2")) { AnyView(EqualizerSettingsView()) },
         ] + pixieDownloadsEntries),
         SettingsGroup(key: "settings_group_looks", entries: [
             SettingsEntry(key: "appearance", icon: "drop.fill", color: Color(hex: "#30B0C7")) { AnyView(AppearanceSettingsView()) },
@@ -149,6 +150,8 @@ struct EeveeSettingsView: View {
                 }
             }
 
+            SettingsBackupSection()
+
             Section(header: Text("reset_section".localized), footer: Text("reset_section_footer".localized)) {
                 Button {
                     confirmDestructive(title: "reset_data".localized, message: "reset_data_description".localized, confirm: "reset_data".localized) {
@@ -173,9 +176,5 @@ struct EeveeSettingsView: View {
         
         .animation(.default, value: isClearingData)
         .animation(.default, value: hasShownCommonIssuesTip)
-
-        .onAppear {
-            WindowHelper.shared.overrideUserInterfaceStyle(.dark)
-        }
     }
 }
