@@ -50,13 +50,10 @@ GitHub's automatic source archives contain source code, not an installable app.
 
 ## Verification and compatibility
 
-Targets Spotify **9.2.2** (ARM64 UUID `bedf0071845d39bbb2d096f9a8095e66`) and **9.2.0** (`b49e75781d8635d38bb57daf68fed8a8`), with EeveeSpotify **7.5.0**. Builders validate the UUID and instruction bytes; a matching version label alone is insufficient. Liquid Glass requires iOS 26.
-
-Local IPA builds, signatures, imports and component tests passed. Offline-device tests include the actual Swift Eevee authentication provider with all HTTP intercepted; they do not modify real registrations. Maintainer-supplied device logs confirm completed downloads with the refactored library. Offline playback has not been independently retested for this revision. This target does not rebuild jailbreak packages.
-
-On Spotify 9.2.2, startup, downloads, removal and the offline-device list were checked on iPhone 15 Pro Max; audio export was not run on the device.
-
-Historical baseline downloads and offline playback were verified by the maintainer through SideStore and LiveContainer on iPhone 15 Pro Max / iOS 27.0.1. These are historical results, not verification of every later build.
+- **Profiled versions** (downloads + audio export): Spotify **9.2.6** (ARM64 UUID `e6a02ac3684837989354259cb0f381e9`), **9.2.2** (`bedf0071845d39bbb2d096f9a8095e66`) and **9.2.0** (`b49e75781d8635d38bb57daf68fed8a8`), with EeveeSpotify **7.5.1**. The builder checks the UUID and instruction bytes, not just the version label.
+- **Any other Spotify version**: downloads only, found by code shape; export is off.
+- Liquid Glass requires iOS 26.
+- Local builds and component tests pass. Downloads and offline playback were checked by the maintainer on iPhone 15 Pro Max (iOS 27) through SideStore and LiveContainer; that does not cover every later build.
 
 ## How to build with Pixie
 
