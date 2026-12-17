@@ -60,7 +60,10 @@ Historical baseline downloads and offline playback were verified by the maintain
 
 ## How to build with Pixie
 
-Full commands and the code-shape details are in **[BUILD-pixie.md](BUILD-pixie.md)**. You need your own decrypted Spotify IPA with EeveeSpotify inside. The download patches are found by **code shape** — a unique instruction/string pattern — so no address, UUID or version profile is required for downloads:
+Full commands and the code-shape details are in **[BUILD-pixie.md](BUILD-pixie.md)**. You need your own decrypted Spotify IPA with EeveeSpotify inside. The download patches are found by **code shape** — a unique instruction/string pattern — so no address, UUID or version profile is required for downloads.
+
+**A new Spotify version always needs a build: you cannot just drop the Pixie dylib into it** — the build patches Spotify's own executable.
+
 
 - **Sideload / LiveContainer IPA, any Spotify version** — downloads only, patches the executable in place:
   ```sh
