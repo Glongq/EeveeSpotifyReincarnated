@@ -12,6 +12,11 @@ by its **code shape** — a short, unique pattern of instructions or strings —
 the same build works across Spotify versions with no UUID, address or version
 match. Export and trace are the exception and still need a profile (see below).
 
+> [!IMPORTANT]
+> **A new Spotify version always needs a build: you cannot just drop the Pixie dylib into it** — the build patches Spotify's own executable.
+>
+> This fork is pinned to the EeveeSpotify / Spotify combination in the README and will not track newer upstream EeveeSpotify. For a newer one, merge the [upstream](https://github.com/SideloadLabs/EeveeSpotifyReincarnated) into your own fork and rebuild.
+
 ## Prerequisites
 
 Shared by every route:
@@ -166,3 +171,7 @@ The commands above assume a complete Theos + Xcode setup. Without one:
 - `ORION_FRAMEWORK_SRC=<real Orion.framework>` — if your Theos has only an Orion
   stub, take the real one from `Payload/Spotify.app/Frameworks/Orion.framework`
   of any earlier EeveeSpotify IPA.
+
+## See also
+
+[Source provenance](NativeDownloads/provenance-pixie-v1.5.json) · [integration and file map](NativeDownloads/docs/INTEGRATION-MAP.md) · [module ownership](NativeDownloads/README.md) · [data contracts](NativeDownloads/docs/CONTRACTS.md)

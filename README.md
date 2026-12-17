@@ -40,13 +40,9 @@ English-only settings in **EeveeSpotify → Pixie Download Manager**.
 
 **[Spotify 9.1.92 + EeveeSpotify + Pixie Manager v1.4 (older build) — Telegram post](https://t.me/glongqforks/23)**
 
-To build it yourself, see [How to build with Pixie](#how-to-build-with-pixie) and the announcements below.
+Download the IPA from the linked post. Updates: [@glongqforks](https://t.me/glongqforks). This repository holds source code only; GitHub's “Source code” archives are not installable apps.
 
-Download the IPA from the linked post. Updates and release announcements: [@glongqforks](https://t.me/glongqforks). This repository contains source code; no IPA or DEB files are hosted here. GitHub's “Source code” archives are not installable apps.
-
-**[Previous Pixie v1 jailbreak packages](https://github.com/Glongq/EeveeSpotifyReincarnated/releases/tag/pixie-v1)** target Spotify 9.1.88. They have not been rebuilt from the current v1.4 sources. To reproduce those packages, check out tag `pixie-v1` and use its build guide.
-
-GitHub's automatic source archives contain source code, not an installable app.
+**Build it yourself:** [BUILD-pixie.md](BUILD-pixie.md)
 
 ## Verification and compatibility
 
@@ -54,29 +50,6 @@ GitHub's automatic source archives contain source code, not an installable app.
 - **Any other Spotify version**: downloads only, found by code shape; export is off.
 - Liquid Glass requires iOS 26.
 - Local builds and component tests pass. Downloads and offline playback were checked by the maintainer on iPhone 15 Pro Max (iOS 27) through SideStore and LiveContainer; that does not cover every later build.
-
-## How to build with Pixie
-
-Full commands and the code-shape details are in **[BUILD-pixie.md](BUILD-pixie.md)**. You need your own decrypted Spotify IPA with EeveeSpotify inside. The download patches are found by **code shape** — a unique instruction/string pattern — so no address, UUID or version profile is required for downloads.
-
-- **Sideload / LiveContainer IPA, any Spotify version** — downloads only, patches the executable in place:
-  ```sh
-  python3 NativeDownloads/tools/build_eevee_9192.py /path/to/input.ipa --generic --output outputs/<name>.ipa
-  ```
-- **Profiled IPA (9.2.0 / 9.2.2 / 9.2.6)** — adds audio export and trace; rebuilds the Eevee library from source:
-  ```sh
-  PIXIE_TARGET=targets/spotify-9.2.6.json \
-    python3 NativeDownloads/tools/build.py /path/to/input-9.2.6.ipa --theos /path/to/theos
-  ```
-
-> [!NOTE]
-> **Pixie rides on top of EeveeSpotify, and this fork is pinned on purpose.** It will not be merged up to newer upstream EeveeSpotify. The build you get here is the EeveeSpotify / Spotify combination listed at the top.
->
-> If you want a newer EeveeSpotify, update it yourself: merge the [upstream](https://github.com/SideloadLabs/EeveeSpotifyReincarnated) into your own fork and rebuild. If a newer Spotify moves the key-request code, add its window to `NativeDownloads/tools/key_request_shapes.json` (see [BUILD-pixie.md](BUILD-pixie.md#supporting-a-new-spotify-version)).
-
-See also the [source provenance](NativeDownloads/provenance-pixie-v1.5.json) for source hashes, the [integration and file map](NativeDownloads/docs/INTEGRATION-MAP.md), [module ownership](NativeDownloads/README.md) and [data contracts](NativeDownloads/docs/CONTRACTS.md). The old address-based 9.1.92 guide is [BUILD-pixie-v1.4.md](BUILD-pixie-v1.4.md), kept for history.
-
-**A new Spotify version always needs a build: you cannot just drop the Pixie dylib into it** — the build patches Spotify's own executable.
 
 ## Reporting issues and announcements
 
