@@ -28,7 +28,7 @@
   <img src="Images/pixie-manager.gif" width="200" alt="Pixie Manager downloading artist releases">
 </p>
 
-English-only settings in **EeveeSpotify → Pixie Download Manager**.
+Settings in **EeveeSpotify → Pixie Download Manager**, in English, Russian and Turkish.
 
 - Native downloads for tracks, albums and playlists, including the current track's album.
 - Artist release selection with artwork, category selection, queue/progress and Stop, Continue and Cancel controls.
