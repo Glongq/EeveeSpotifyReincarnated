@@ -40,7 +40,7 @@ English-only settings in **EeveeSpotify → Pixie Download Manager**.
 
 **[Spotify 9.1.92 + EeveeSpotify + Pixie Manager v1.4 (older build) — Telegram post](https://t.me/glongqforks/23)**
 
-Spotify 9.2.2 and 9.2.0 builds: see the [build guide](BUILD-pixie-v1.4.md) and the announcements below.
+To build it yourself, see [How to build with Pixie](#how-to-build-with-pixie) and the announcements below.
 
 Download the IPA from the linked post. Updates and release announcements: [@glongqforks](https://t.me/glongqforks). This repository contains source code; no IPA or DEB files are hosted here. GitHub's “Source code” archives are not installable apps.
 
@@ -50,17 +50,33 @@ GitHub's automatic source archives contain source code, not an installable app.
 
 ## Verification and compatibility
 
-Targets Spotify **9.2.2** (ARM64 UUID `bedf0071845d39bbb2d096f9a8095e66`) and **9.2.0** (`b49e75781d8635d38bb57daf68fed8a8`), with EeveeSpotify **7.5.0**. Builders validate the UUID and instruction bytes; a matching version label alone is insufficient. Liquid Glass requires iOS 26.
+- **Profiled versions** (downloads + audio export): Spotify **9.2.6** (ARM64 UUID `e6a02ac3684837989354259cb0f381e9`), **9.2.2** (`bedf0071845d39bbb2d096f9a8095e66`) and **9.2.0** (`b49e75781d8635d38bb57daf68fed8a8`), with EeveeSpotify **7.5.1**. The builder checks the UUID and instruction bytes, not just the version label.
+- **Any other Spotify version**: downloads only, found by code shape; export is off.
+- Liquid Glass requires iOS 26.
+- Local builds and component tests pass. Downloads and offline playback were checked by the maintainer on iPhone 15 Pro Max (iOS 27) through SideStore and LiveContainer; that does not cover every later build.
 
-Local IPA builds, signatures, imports and component tests passed. Offline-device tests include the actual Swift Eevee authentication provider with all HTTP intercepted; they do not modify real registrations. Maintainer-supplied device logs confirm completed downloads with the refactored library. Offline playback has not been independently retested for this revision. This target does not rebuild jailbreak packages.
+## How to build with Pixie
 
-On Spotify 9.2.2, startup, downloads, removal and the offline-device list were checked on iPhone 15 Pro Max; audio export was not run on the device.
+Full commands and the code-shape details are in **[BUILD-pixie.md](BUILD-pixie.md)**. You need your own decrypted Spotify IPA with EeveeSpotify inside. The download patches are found by **code shape** — a unique instruction/string pattern — so no address, UUID or version profile is required for downloads.
 
-Historical baseline downloads and offline playback were verified by the maintainer through SideStore and LiveContainer on iPhone 15 Pro Max / iOS 27.0.1. These are historical results, not verification of every later build.
+- **Sideload / LiveContainer IPA, any Spotify version** — downloads only, patches the executable in place:
+  ```sh
+  python3 NativeDownloads/tools/build_eevee_9192.py /path/to/input.ipa --generic --output outputs/<name>.ipa
+  ```
+- **Profiled IPA (9.2.0 / 9.2.2 / 9.2.6)** — adds audio export and trace; rebuilds the Eevee library from source:
+  ```sh
+  PIXIE_TARGET=targets/spotify-9.2.6.json \
+    python3 NativeDownloads/tools/build.py /path/to/input-9.2.6.ipa --theos /path/to/theos
+  ```
 
-## Source and build
+> [!NOTE]
+> **Pixie rides on top of EeveeSpotify, and this fork is pinned on purpose.** It will not be merged up to newer upstream EeveeSpotify. The build you get here is the EeveeSpotify / Spotify combination listed at the top.
+>
+> If you want a newer EeveeSpotify, update it yourself: merge the [upstream](https://github.com/SideloadLabs/EeveeSpotifyReincarnated) into your own fork and rebuild. If a newer Spotify moves the key-request code, add its window to `NativeDownloads/tools/key_request_shapes.json` (see [BUILD-pixie.md](BUILD-pixie.md#supporting-a-new-spotify-version)).
 
-See [BUILD-pixie-v1.4.md](BUILD-pixie-v1.4.md) for the current IPA build commands and [source provenance](NativeDownloads/provenance-pixie-v1.5.json) for source hashes. See the [integration and file map](NativeDownloads/docs/INTEGRATION-MAP.md), [module ownership](NativeDownloads/README.md) and [data contracts](NativeDownloads/docs/CONTRACTS.md). Historical tooling remains available in Git history.
+See also the [source provenance](NativeDownloads/provenance-pixie-v1.5.json) for source hashes, the [integration and file map](NativeDownloads/docs/INTEGRATION-MAP.md), [module ownership](NativeDownloads/README.md) and [data contracts](NativeDownloads/docs/CONTRACTS.md). The old address-based 9.1.92 guide is [BUILD-pixie-v1.4.md](BUILD-pixie-v1.4.md), kept for history.
+
+**A new Spotify version always needs a build: you cannot just drop the Pixie dylib into it** — the build patches Spotify's own executable.
 
 ## Reporting issues and announcements
 
