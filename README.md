@@ -62,9 +62,6 @@ Historical baseline downloads and offline playback were verified by the maintain
 
 Full commands and the code-shape details are in **[BUILD-pixie.md](BUILD-pixie.md)**. You need your own decrypted Spotify IPA with EeveeSpotify inside. The download patches are found by **code shape** — a unique instruction/string pattern — so no address, UUID or version profile is required for downloads.
 
-**A new Spotify version always needs a build: you cannot just drop the Pixie dylib into it** — the build patches Spotify's own executable.
-
-
 - **Sideload / LiveContainer IPA, any Spotify version** — downloads only, patches the executable in place:
   ```sh
   python3 NativeDownloads/tools/build_eevee_9192.py /path/to/input.ipa --generic --output outputs/<name>.ipa
@@ -81,6 +78,8 @@ Full commands and the code-shape details are in **[BUILD-pixie.md](BUILD-pixie.m
 > If you want a newer EeveeSpotify, update it yourself: merge the [upstream](https://github.com/SideloadLabs/EeveeSpotifyReincarnated) into your own fork and rebuild. If a newer Spotify moves the key-request code, add its window to `NativeDownloads/tools/key_request_shapes.json` (see [BUILD-pixie.md](BUILD-pixie.md#supporting-a-new-spotify-version)).
 
 See also the [source provenance](NativeDownloads/provenance-pixie-v1.5.json) for source hashes, the [integration and file map](NativeDownloads/docs/INTEGRATION-MAP.md), [module ownership](NativeDownloads/README.md) and [data contracts](NativeDownloads/docs/CONTRACTS.md). The old address-based 9.1.92 guide is [BUILD-pixie-v1.4.md](BUILD-pixie-v1.4.md), kept for history.
+
+**A new Spotify version always needs a build: you cannot just drop the Pixie dylib into it** — the build patches Spotify's own executable.
 
 ## Reporting issues and announcements
 
