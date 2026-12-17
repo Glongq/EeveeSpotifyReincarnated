@@ -46,10 +46,9 @@ Download the IPA from the linked post. Updates: [@glongqforks](https://t.me/glon
 
 ## Verification and compatibility
 
-- **Profiled versions** (downloads + audio export): Spotify **9.2.6** (ARM64 UUID `e6a02ac3684837989354259cb0f381e9`), **9.2.2** (`bedf0071845d39bbb2d096f9a8095e66`) and **9.2.0** (`b49e75781d8635d38bb57daf68fed8a8`), with EeveeSpotify **7.5.1**. The builder checks the UUID and instruction bytes, not just the version label.
-- **Any other Spotify version**: downloads only, found by code shape; export is off.
+- **Profiled versions** (downloads + audio export): Spotify **9.2.6**, **9.2.2** and **9.2.0**, with EeveeSpotify **7.5.1**.
+- **Any other Spotify version**: downloads only; export is off.
 - Liquid Glass requires iOS 26.
-- Local builds and component tests pass. Downloads and offline playback were checked by the maintainer on iPhone 15 Pro Max (iOS 27) through SideStore and LiveContainer; that does not cover every later build.
 
 ## Reporting issues and announcements
 
